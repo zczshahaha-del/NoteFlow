@@ -2403,3 +2403,11 @@ Chrome 用触屏视口 320×568、390×844、430×932 打开当前构建，使�
 
 - 现象与根因：启动知流前端录制素材时，现有 `dev:vite` 使用 Vite 的原生配置加载器，Node.js 20 对 `vite.config.ts` 返回 `ERR_UNKNOWN_FILE_EXTENSION`。
 - 处理与验证：本次改用 Vite 的 `runner` 加载配置，知流实际工作台和登录页均已打开并完成取景。项目默认开发脚本仍待在目标 Node.js 版本单独复核。
+
+### DEV-43：知流官网独立子域被 Cloudflare 拒绝访问（2026-11-30，正式入口已迁移）
+
+- 现象：`zhiliu.chengspace.cn` 在匿名 Chrome 桌面和手机视口均返回 Cloudflare 403，页面与视频未加载。
+- 已定位：DNSPod 权威 DNS 返回录入的 CNAME 和两条验证记录。Sites 域名状态与 HTTPS 证书均为 `active`，同一站点的托管网址返回 200，同一匿名 Chrome 中的新域名访问被 Cloudflare 拦截。拦截规则尚未查明。
+- 处理：保留已有域名配置，暂用平台原网址访问。后续用 Cloudflare Ray ID 核对托管边缘的拦截原因，待自定义域名返回官网页面后再复测视频。
+- 验证：新域名 403 的 Ray ID 为 `a623efb0ff37e2f0-HKG`。平台原网址 `zhiliu-noteflow.dev55-wuhan.chatgpt.site` 在同一 Chromium 进程的独立匿名上下文返回 200，标题与验收版一致。另用桌面和手机视口分别观察写作、登录、目录和记忆实录，四段均按原速静音播放到末尾并从头继续。
+- 2026-11-30 用户选定 `https://chengspace.cn/zhiliu/`，与账语、微笺、刻笺采用相同的子路径。由当日生产 `dp50u1xgzt3n` 重新打包，在 `chengspace-entry` 新增知流静态文件和精确路由。Edge 预览 `dprt3wk66276` 验证知流、三个官网、作品集和知流应用，正式部署 `dpfylm91kb0r` 已通过验收版文件、308 跳转和 MP4 Range 检查。原有 123 项公开路径内容对照一致。Chrome 在桌面和手机视口匿名打开正式入口并确认四段视频以原速静音循环。独立子域 403 的拦截规则仍未知。
