@@ -458,7 +458,9 @@ try {
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width);
     const storage=await page.evaluate(()=>JSON.stringify(Object.fromEntries(Object.keys(localStorage).map(k=>[k,localStorage.getItem(k)]))));
     assert.ok(!storage.includes('password-123') && !storage.includes('314159'));
-    await page.getByRole('button',{name:'返回登录',exact:true}).click();await password.fill('synthetic-password');
+    await page.getByRole('button',{name:'返回登录',exact:true}).click();
+    await page.waitForFunction(()=>document.activeElement?.getAttribute('autocomplete')==='email');
+    await password.fill('synthetic-password');
     await page.evaluate(()=>Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new DOMException('Synthetic storage denied','SecurityError')}}));
     await primary.click();await page.waitForFunction(()=>window.authTest.completed===5);
     await page.getByRole('button',{name:'使用验证码登录',exact:true}).click();await email.fill('resend@example.com');await primary.click();

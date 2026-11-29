@@ -120,9 +120,16 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
   const clearFeedback = () => setFeedback({ text: "", error: false });
   const changeMode = (next: Mode) => {
     if (submitting.current) return;
-    stopSend(); setMode(next); setStep("email"); setMethod(next === "login" && mode === "reset" ? "password" : "code");
+    const returningToPasswordLogin = next === "login" && mode === "reset";
+    const previousFocus = document.activeElement;
+    stopSend(); setMode(next); setStep("email"); setMethod(returningToPasswordLogin ? "password" : "code");
     setCode(""); setPassword(""); setVisible(false); setCapsLock(false); clearFeedback();
-    window.requestAnimationFrame(() => emailInput.current?.focus());
+    window.requestAnimationFrame(() => {
+      const activeField = document.activeElement;
+      // The user may have already focused the new password field before this frame.
+      if (returningToPasswordLogin && activeField !== document.body && activeField !== previousFocus) return;
+      emailInput.current?.focus();
+    });
   };
   const changeMethod = () => {
     if (submitting.current) return;
