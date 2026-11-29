@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import {
@@ -310,6 +310,8 @@ function NoteEditorDocument({ onReady, presented = true }: {
   const titleEditingRef = useRef(false);
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
+  const mobileOutlineDialog = useRef<HTMLDialogElement>(null);
+  const mobileOutlineButton = useRef<HTMLButtonElement>(null);
   const [bodyEditing, setBodyEditing] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkDraft, setLinkDraft] = useState("");
@@ -322,6 +324,17 @@ function NoteEditorDocument({ onReady, presented = true }: {
   const [documentScroller, setDocumentScroller] = useState<HTMLDivElement | null>(null);
   const toolbarOptions = useMemo(() => ({ ...selectionToolbarOptions, scrollTarget: documentScroller ?? undefined }), [documentScroller]);
   const isMobile = useMediaQuery("(max-width: 767px)");
+  useLayoutEffect(() => {
+    const dialog = mobileOutlineDialog.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [isMobile, mobileOutlineOpen]);
+
+  useEffect(() => {
+    if (!isMobile) setMobileOutlineOpen(false);
+  }, [isMobile]);
+
   // Extensions belong to this note's editor lifecycle; a rename updates only
   // decorative title context below, never recreates the editor/history.
   const extensions = useMemo(() => createNoteFlowTiptapExtensions(selectedFile?.name.replace(/\.md$/i, "") ?? ""), [selectedFileId]);
@@ -550,6 +563,12 @@ function NoteEditorDocument({ onReady, presented = true }: {
     );
   }
 
+  const closeMobileOutline = () => {
+    mobileOutlineDialog.current?.close();
+    setMobileOutlineOpen(false);
+    mobileOutlineButton.current?.focus({ preventScroll: true });
+  };
+
   const scrollToHeading = (id: string) => {
     const position = headingPositions.get(id);
     if (position === undefined) return;
@@ -558,7 +577,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
     window.requestAnimationFrame(() => {
       if (!editor.isDestroyed) smoothScrollToEditorHeading(editor, position);
     });
-    if (mobileOutlineOpen) setMobileOutlineOpen(false);
+    if (mobileOutlineOpen) closeMobileOutline();
   };
 
   const addCurrentSelectionToChat = () => {
@@ -613,7 +632,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
       groups={headingGroups}
       activeId={activeId}
       onHeadingClick={scrollToHeading}
-      onClose={() => setMobileOutlineOpen(false)}
+      onClose={closeMobileOutline}
     />
   );
 
@@ -621,15 +640,21 @@ function NoteEditorDocument({ onReady, presented = true }: {
     <main className="document-editor document-canvas nf-prose-refined relative flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
       {isMobile && <div className="mobile-note-header" role="toolbar" aria-label="笔记导航">
         <span className="mobile-note-name">{titleDraft || "未命名笔记"}</span>
-        {headings.length > 1 ? <button type="button" className="mobile-note-outline"
-          onClick={() => setMobileOutlineOpen(true)} aria-label="展开目录"><Menu size={18} /></button> : <span className="mobile-note-outline-space" />}
+        {headings.length > 1 ? <button ref={mobileOutlineButton} type="button" className="mobile-note-outline"
+          onClick={() => setMobileOutlineOpen(true)} aria-haspopup="dialog" aria-label="展开目录"><Menu size={18} /></button> : <span className="mobile-note-outline-space" />}
       </div>}
       <div className="relative flex min-h-0 flex-1">
-        {mobileOutlineOpen && (
-          <div className="absolute inset-0 z-[65] flex justify-end" role="dialog" aria-modal="true" aria-label="本文目录">
-            <button type="button" className="drawer-backdrop absolute inset-0" onClick={() => setMobileOutlineOpen(false)} aria-label="关闭本文目录" />
-            <aside className="drawer-surface relative h-full w-[340px] max-w-[86vw] border-l border-jelly-border shadow-[-18px_0_46px_rgba(15,23,42,0.08)]">{outline}</aside>
-          </div>
+        {isMobile && mobileOutlineOpen && (
+          <dialog ref={mobileOutlineDialog} className="mobile-note-outline-dialog drawer-surface" aria-label="本文目录"
+            onCancel={event => {
+              event.preventDefault();
+              closeMobileOutline();
+            }}
+            onClick={event => {
+              if (event.target === event.currentTarget) closeMobileOutline();
+            }}>
+            {outline}
+          </dialog>
         )}
 
         <section className="flex min-w-0 flex-1 flex-col">
@@ -722,7 +747,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
         </section>
       </div>
 
-      {!isMobile && headings.length > 1 && !mobileOutlineOpen && (
+      {!isMobile && headings.length > 1 && (
         <ChapterRail headings={visibleHeadings} groups={headingGroups} activeId={activeId} onHeadingClick={scrollToHeading} />
       )}
 
