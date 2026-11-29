@@ -172,6 +172,7 @@
   animation: nf-chat-shimmer 2.4s ease-in-out infinite;
 }
 .nf-ai-conversation .nf-chat-composer {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -220,6 +221,8 @@
   background: var(--nf-chat-soft);
 }
 .nf-ai-conversation .nf-chat-mode-menu {
+  bottom: calc(100% + 6px);
+  left: 14px;
   border: 0;
   border-radius: 13px;
   background: var(--nf-chat-surface);

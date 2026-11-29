@@ -65,6 +65,16 @@ try{
     assert.equal(await composerInput.evaluate(n=>document.activeElement===n),true);
     await composerInput.fill(Array.from({length:25},(_,i)=>'长输入 '+i).join('\n'));
     assert.ok(await composerInput.evaluate(n=>n.scrollHeight>n.clientHeight&&getComputedStyle(n).overflowY==='auto'));
+    const modeTrigger=page.getByRole('button',{name:'对话',exact:true});
+    const modeMenu=page.getByRole('listbox',{name:'对话模式',exact:true});
+    const longDraft=await composerInput.inputValue();
+    await modeTrigger.click();
+    const modeBox=await modeMenu.boundingBox();
+    assert(modeBox.y+modeBox.height<=(await composerInput.boundingBox()).y,'The mode menu stays above the expanded input');
+    await page.keyboard.press('Escape');
+    await modeMenu.waitFor({state:'hidden'});
+    assert.equal(await modeTrigger.evaluate(n=>n===document.activeElement),true);
+    assert.equal(await composerInput.inputValue(),longDraft);
     await composerInput.fill('');assert.equal((await composerInput.boundingBox()).height,compactInput.height);
 
     // Read-only retry is reachable on the latest failed answer only; stop isn't failure.

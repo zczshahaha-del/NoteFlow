@@ -183,7 +183,7 @@ assert.doesNotMatch(aiPanel, /title="移除选中文字引用"/);
 assert.match(aiPanel, /删除这段对话/);
 assert.match(aiPanel, /chatSessions/);
 assert.match(aiPanel, /ref=\{modeMenuRef\}/);
-assert.match(aiPanel, /document\.addEventListener\("mousedown", closeOnOutsideClick, true\)/);
+assert.match(aiPanel, /document\.addEventListener\("pointerdown", closeOnOutsideClick, true\)/);
 assert.doesNotMatch(aiPanel, /draftFallbackAnchorRef/);
 assert.doesNotMatch(aiPanel, /fallbackDraftAnchor/);
 assert.match(aiPanel, /renderDraftConversationCard\(msg\.draftCard, msg\.id\)/);

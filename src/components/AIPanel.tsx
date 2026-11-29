@@ -448,6 +448,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
     return () => { observer?.disconnect(); window.removeEventListener("resize", resize); };
   }, [input]);
   const modeMenuRef = useRef<HTMLDivElement>(null);
+  const modeTriggerRef = useRef<HTMLButtonElement>(null);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
   const historyComposingRef = useRef(false);
@@ -503,22 +504,24 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   useEffect(() => {
     if (!modeMenuOpen) return;
 
-    const closeOnOutsideClick = (event: MouseEvent) => {
+    const closeOnOutsideClick = (event: PointerEvent) => {
       if (!modeMenuRef.current?.contains(event.target as Node)) {
         setModeMenuOpen(false);
       }
     };
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setModeMenuOpen(false);
-    };
 
-    document.addEventListener("mousedown", closeOnOutsideClick, true);
-    document.addEventListener("keydown", closeOnEscape);
-    return () => {
-      document.removeEventListener("mousedown", closeOnOutsideClick, true);
-      document.removeEventListener("keydown", closeOnEscape);
-    };
+    document.addEventListener("pointerdown", closeOnOutsideClick, true);
+    return () => document.removeEventListener("pointerdown", closeOnOutsideClick, true);
   }, [modeMenuOpen]);
+
+  useLayoutEffect(() => {
+    if (modeMenuOpen) modeMenuRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.focus({ preventScroll: true });
+  }, [modeMenuOpen]);
+
+  const closeModeMenu = () => {
+    setModeMenuOpen(false);
+    if (modeMenuRef.current?.contains(document.activeElement)) modeTriggerRef.current?.focus({ preventScroll: true });
+  };
 
   useEffect(() => {
     if (!historyOpen) {
@@ -963,7 +966,13 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   }, []);
 
   return (
-    <aside className="ai-side-panel nf-ai-conversation relative flex h-full flex-col border-l border-[#e9edf1] bg-white/80 px-5 pb-5 pt-3">
+    <aside className="ai-side-panel nf-ai-conversation relative flex h-full flex-col border-l border-[#e9edf1] bg-white/80 px-5 pb-5 pt-3"
+      onKeyDown={event => {
+        if (!modeMenuOpen || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+        event.preventDefault();
+        event.stopPropagation();
+        closeModeMenu();
+      }}>
       <div className="relative z-40 flex h-10 shrink-0 items-center justify-between gap-2" ref={historyMenuRef}>
         <button
           type="button"
@@ -1001,7 +1010,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
             <div className="group/collapse-ai relative">
               <button
                 type="button"
-                onClick={onCollapse}
+              onClick={() => { setModeMenuOpen(false); onCollapse(); }}
                 className="grid h-8 w-8 place-items-center rounded-lg text-jelly-text-muted transition-colors hover:bg-[#eef5f8] hover:text-jelly-blue-deep focus-visible:bg-[#eef5f8] focus-visible:text-jelly-blue-deep focus-visible:outline-none"
                 aria-label="收起 AI 助手"
                 aria-describedby="collapse-ai-tooltip"
@@ -1333,9 +1342,10 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
             className="ai-chat-input resize-none border-0 bg-transparent text-[15px] leading-7 text-jelly-text outline-none placeholder:text-[#a4aab2]"
           />
           <div className="nf-chat-composer-toolbar flex items-center justify-between gap-2">
-            <div className="relative" ref={modeMenuRef}>
+            <div ref={modeMenuRef}>
               <button
                 type="button"
+                ref={modeTriggerRef}
                 className="nf-chat-mode inline-flex items-center gap-2 rounded-lg px-2.5 py-2"
                 onClick={() => setModeMenuOpen((value) => !value)}
                 aria-haspopup="listbox"
@@ -1346,13 +1356,13 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                 <ChevronDown size={13} strokeWidth={1.7} />
               </button>
               {modeMenuOpen && (
-                <div className="nf-chat-mode-menu absolute bottom-11 left-0 z-30 w-44 p-1.5" role="listbox" aria-label="对话模式">
+                <div className="nf-chat-mode-menu absolute z-30 w-44 p-1.5" role="listbox" aria-label="对话模式">
                   <button
                     type="button"
                     className="nf-chat-mode-option flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left"
                     onClick={() => {
                       setComposerMode("chat");
-                      setModeMenuOpen(false);
+                      closeModeMenu();
                     }}
                     role="option"
                     aria-selected={activeComposerMode === "chat"}
@@ -1366,7 +1376,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                     onClick={() => {
                       clearChatSelection();
                       setComposerMode("ask_notes");
-                      setModeMenuOpen(false);
+                      closeModeMenu();
                     }}
                     role="option"
                     aria-selected={activeComposerMode === "ask_notes"}
