@@ -304,7 +304,9 @@ assert.equal(
   false,
   "AI draft workspace right pane must show the selected chapter body, not a full-outline view"
 );
-assert.match(aiDraftWorkspace, /selectedSection\?\.content[\s\S]*?dangerouslySetInnerHTML=\{\{ __html: renderedSection \}\}/);
+assert.match(aiDraftWorkspace, /const visibleMarkdown = revisedBody \|\| selectedSection\?\.content \|\| ""/);
+assert.match(aiDraftWorkspace, /renderChatMarkdown\(visibleMarkdown\)/);
+assert.match(aiDraftWorkspace, /: visibleMarkdown \? \([\s\S]*?dangerouslySetInnerHTML=\{\{ __html: renderedMarkdown \}\}/);
 assert.match(aiDraftWorkspace, /disabled=\{!outlineInstruction\.trim\(\) \|\| isBusy\}/);
 assert.match(aiDraftWorkspace, /\{errorText && \(/);
 assert.match(aiDraftWorkspace, /outlineGenerationError\(error\)/);
@@ -371,7 +373,7 @@ assert.doesNotMatch(librarySearch, /h-\[min\(680px|w-\[min\(800px|min-h-72|divid
 assert.match(librarySearch, /new ResizeObserver\(measure\)/);
 assert.match(librarySearch, /inert=\{!open\}/);
 assert.match(librarySearch, /setTimeout\(\(\) => setPresent\(false\), 130\)/);
-assert.match(librarySearch, /role="status">继续完成输入/);
+assert.match(librarySearch, /!hasQuery \|\| compositionActive \|\| searchPending \? null : loading \?/);
 assert.match(librarySearch, /role="alert"/);
 assert.match(librarySearch, /重新搜索/);
 assert.match(searchStyles, /width: 580px;/);
@@ -422,15 +424,15 @@ assert.match(directoryTree, /trashCount=\{deletedNotes\.length\}/);
 assert.doesNotMatch(directoryTree, /trashOpen|onOpenTrash/);
 assert.doesNotMatch(directoryTree, /max-h-36/);
 assert.match(accountMenu, /aria-label=\{accountPrimary \+ "的账号菜单"\}/);
-assert.match(accountMenu, /<OverlayDialog[\s\S]*?label=\{settingsLabel\}/);
+assert.match(accountMenu, /<OverlayDialog[\s\S]*?label=\{summaryOpen \? "记忆摘要" : "设置"\}/);
 assert.match(overlayDialog, /createPortal/);
 assert.match(overlayDialog, /aria-modal="true"/);
 assert.match(overlayDialog, /node\.inert = true/);
 assert.match(overlayDialog, /event\.isComposing/);
 assert.match(accountMenu, /登录邮箱/);
 assert.doesNotMatch(accountMenu, /登录设备|listUserSessions|revokeUserSession/);
-assert.doesNotMatch(accountMenu, /nf-settings-navigation|设置分类/);
-for (const page of ["home", "email", "memory", "import", "export", "trash"]) {
+assert.match(accountMenu, /<nav aria-label="设置分类">[\s\S]*?settingsNav\.map/);
+for (const page of ["appearance", "email", "memory", "data", "trash"]) {
   assert.ok(accountMenu.includes(`settingsPage === "${page}"`));
 }
 assert.match(accountMenu, /restoreDeletedNote\(note\.id\)/);
