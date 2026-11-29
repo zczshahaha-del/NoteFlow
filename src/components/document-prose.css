@@ -251,6 +251,11 @@
   :is(.document-canvas.nf-prose-refined .note-content, .note-content.nf-reading-prose) .code-copy-button { transition: none; }
 }
 
+@media (max-width: 767px) {
+  .document-editor.nf-prose-refined .note-content .tableWrapper > table { table-layout: auto; }
+  .document-editor.nf-prose-refined .note-content .tableWrapper :is(th, td) { min-width: 6rem; }
+}
+
 @media (max-width: 480px) {
   :is(.document-canvas.nf-prose-refined .note-content, .note-content.nf-reading-prose) h1 { font-size: 28px !important; }
   :is(.document-canvas.nf-prose-refined .note-content, .note-content.nf-reading-prose) h1[data-document-title],

@@ -38,7 +38,9 @@ const markdown = [
   '> ⚠️ **注意：** struct 更新会忽略零值。', '',
   '### 宽内容与编辑', '', '```go',
   'const longValue = "' + '保留代码行结构'.repeat(40) + '"', '```', '',
-  '| 名称 | 类型 | 说明 |', '| --- | --- | --- |', '| 用户 | User | 合成表格 |', '',
+  '| 名称 | 说明 |', '| --- | --- |', '| 用户 | 合成表格 |', '',
+  '| 名称 | 参数 | 类型 | 结果 | 版本 | 备注 |', '| --- | --- | --- | --- | --- | --- |',
+  '| 容器 | example_parameter_without_spaces_0123456789 | 文本 | 通过 | 1.0 | 宽表格 |', '',
   '用于编辑验证的一行正文。',
 ].join('\n');
 const entry = `import React, {StrictMode} from 'react'; import {createRoot} from 'react-dom/client';
@@ -313,6 +315,16 @@ try {
     await page.waitForFunction(() => document.querySelector('.note-entry')?.dataset.ready === 'true');
     await page.evaluate(async () => { await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{}))); });
     await page.evaluate(() => document.fonts.ready);
+    if (width === 320) {
+      const tables = editor.locator('.tableWrapper');
+      assert.equal(await tables.count(), 2);
+      assert(await tables.first().evaluate(table => table.scrollWidth <= table.clientWidth + 1), 'A narrow table fits without scrolling');
+      assert(await tables.last().evaluate(wrapper => {
+        const cells = [...wrapper.querySelectorAll('td')];
+        return wrapper.scrollWidth > wrapper.clientWidth && cells.every(cell => cell.clientWidth >= 85);
+      }), 'A wide table retains readable columns and scrolls inside its wrapper');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+    }
     const dates=page.locator('.document-meta-date');assert.equal(await dates.count(),1);
     const dateGeometry=await dates.evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().toJSON()));
     assert(dateGeometry.every(n=>n.x>=0 && n.x+n.width<=width),'Each full date stays inside the reading surface');
