@@ -105,6 +105,10 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
     cloth.current?.update(presentation);
   }, [presentation, email, code, password, visible]);
 
+  useLayoutEffect(() => {
+    if (mode === "reset" && showCode) codeInput.current?.focus();
+  }, [mode, showCode]);
+
   useEffect(() => {
     mounted.current = true;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -149,22 +153,33 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
     sendRequest.current = controller;
     const version = ++sendVersion.current;
     const target = key;
-    setStep("verify"); setSending(true);
-    window.requestAnimationFrame(() => codeInput.current?.focus());
+    const waitForResetDelivery = mode === "reset" && step === "email";
+    const openVerification = () => {
+      setStep("verify");
+      if (!waitForResetDelivery) window.requestAnimationFrame(() => codeInput.current?.focus());
+    };
+    setSending(true);
+    if (!waitForResetDelivery) openVerification();
     // Preserve cooldown even if cancelled after the server has already sent mail.
     deadlines.current.set(target, Date.now() + 60000); setNow(Date.now());
     try {
       const result = mode === "reset" ? await requestPasswordReset(address, controller.signal)
         : await requestEmailLoginCode(address, mode, controller.signal);
       if (!mounted.current || version !== sendVersion.current) return;
+      if (waitForResetDelivery) openVerification();
       const developmentCode = "developmentCode" in result ? result.developmentCode : undefined;
       if (typeof developmentCode === "string") setCode(developmentCode);
       setFeedback({ text: typeof developmentCode === "string" ? "开发环境验证码已自动填入。" : result.message, error: false, quiet: true });
     } catch (error) {
       if (!mounted.current || version !== sendVersion.current) return;
-      // The server still enforces its resend limit if an upstream request was accepted.
-      if (error instanceof EmailCodeRequestError && (error.status === 502 || error.status === 503)) {
+      const status = error instanceof EmailCodeRequestError ? error.status : undefined;
+      const resetEmailNotFound = mode === "reset" && status === 404;
+      if (status === 502 || status === 503 || resetEmailNotFound) {
         deadlines.current.delete(target);
+        if (resetEmailNotFound) editEmail();
+      } else if (waitForResetDelivery) {
+        // A rate limit or an uncertain response may still correspond to a usable code.
+        openVerification();
       }
       setFeedback({ text: authErrorMessage(error, "发送失败，请稍后重试。"), error: true });
     } finally {
@@ -178,7 +193,7 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
       if (seconds > 0) {
         setStep("verify");
         setFeedback({ text: "如果已收到邮件，可继续输入验证码。", error: false, quiet: true });
-        window.requestAnimationFrame(() => codeInput.current?.focus());
+        if (mode !== "reset") window.requestAnimationFrame(() => codeInput.current?.focus());
       } else await sendCode();
       return;
     }
