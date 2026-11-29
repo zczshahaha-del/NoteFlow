@@ -47,13 +47,15 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
   const seconds = Math.max(0, Math.ceil(((deadlines.current.get(key) || 0) - now) / 1000));
   const needsCode = mode !== "login" || method === "code";
   const showCode = needsCode && step === "verify";
+  const showLoginCode = mode === "login" && showCode;
   const showPassword = (mode === "reset" && step === "verify") || (mode === "login" && method === "password");
   const ready = validEmail && (!showCode || /^\d{6}$/.test(code)) && (!showPassword || password.length >= (mode === "reset" ? 8 : 6));
-  const buttonLabel = sending ? "正在发送…" : busy ? "请稍候…" : needsCode && step === "email" ? "获取验证码" : mode === "register" ? "创建账号" : mode === "reset" ? "保存新密码" : "登录";
+  const buttonLabel = showLoginCode ? "登录" : sending ? "正在发送…" : busy ? "请稍候…" : needsCode && step === "email" ? "获取验证码" : mode === "register" ? "创建账号" : mode === "reset" ? "保存新密码" : "登录";
+  const sendLabel = sending ? (showLoginCode ? "发送中…" : "取消等待")
+    : seconds > 0 ? `${seconds}${showLoginCode ? " 秒后重发" : "s 后重发"}` : "重新发送";
   const title = mode === "reset" ? "重设密码" : showCode ? "输入验证码" : mode === "register" ? "创建账号" : showPassword ? "密码登录" : "登录";
   const feedbackText = feedback.error ? feedback.text : capsLock ? "大写锁定已开启" : feedback.text || (sending ? "正在发送验证码…" : "");
-  // Sending is already expressed by the primary action and delivery controls.
-  // Keep the live announcement without adding another visible paragraph.
+  // Announce delivery changes without duplicating the visible sending state.
   const quietFeedback = !feedback.error && !capsLock && (feedback.quiet || (!feedback.text && sending));
   const awaitingEntrance = !entranceReady && renderer !== "fallback";
   const presentation = useMemo<ClothLoginState>(() => ({
@@ -223,9 +225,10 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
                   onPointerDownCapture={prepareAutofillEditing}
                   aria-describedby={`${id}-destination`} onChange={event => { stopSend(); setCode(event.target.value.replace(/\D/g, "").slice(0, 6)); clearFeedback(); }} />
                 <span className="cl-field-weave" aria-hidden="true" />
-                <button type="button" className="auth-text auth-send" aria-label={sending ? "取消等待" : seconds > 0 ? `${seconds}s 后重发` : "重新发送验证码"} disabled={busy || (!sending && seconds > 0)} onClick={() => {
+                <button type="button" className="auth-text auth-send" aria-label={sending || seconds > 0 ? sendLabel : "重新发送验证码"}
+                  disabled={busy || (sending ? showLoginCode : seconds > 0)} onClick={() => {
                   if (sending) { stopSend(); setFeedback({ text: "已停止等待；若邮件已发送，仍可使用验证码。", error: false }); } else void sendCode();
-                }}>{sending ? "取消等待" : seconds > 0 ? `${seconds}s 后重发` : "重新发送"}</button></div>}
+                }}>{sendLabel}</button></div>}
               {showPassword && <div className="cl-field cl-password-field"><label className="sr-only" htmlFor={`${id}-password`}>{mode === "reset" ? "新密码" : "密码"}</label>
                 <input className="cl-password cl-input" ref={passwordInput} id={`${id}-password`} name="password" type={visible ? "text" : "password"} autoComplete={mode === "reset" ? "new-password" : "current-password"}
                   onPointerDownCapture={prepareAutofillEditing}
