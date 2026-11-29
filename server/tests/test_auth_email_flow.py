@@ -191,3 +191,19 @@ class EmailFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 503)
         self.assertNotIn("developmentCode", response.json())
         self.assertEqual((await self.confirm()).status_code, 400)
+
+    async def test_development_password_reset_delivery_failure_can_retry_immediately(self):
+        user = await self.seed(verified=True)
+        request_url = "/api/auth/password-reset/request"
+        payload = {"email": user.email}
+        confirmation = {**payload, "code": "314159", "newPassword": "new-password-123"}
+
+        failed = await self.client.post(request_url, json=payload)
+        self.assertEqual(failed.status_code, 503)
+        self.assertNotIn("developmentCode", failed.json())
+        self.assertEqual((await self.client.post("/api/auth/password-reset/confirm", json=confirmation)).status_code, 400)
+
+        with patch.object(auth, "deliver_email_code", return_value=True):
+            retried = await self.client.post(request_url, json=payload)
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual((await self.client.post("/api/auth/password-reset/confirm", json=confirmation)).status_code, 200)

@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, Eye, EyeOff } from "lucide-react";
 import { confirmPasswordReset, EmailCodeRequestError, requestEmailLoginCode, requestPasswordReset } from "../services/auth";
+import { appBasePath } from "../utils/appPaths";
 import type { ClothLoginController, ClothLoginState } from "./login/cloth-login.js";
 import "./login/cloth-login.css";
 
@@ -46,13 +47,15 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
   const seconds = Math.max(0, Math.ceil(((deadlines.current.get(key) || 0) - now) / 1000));
   const needsCode = mode !== "login" || method === "code";
   const showCode = needsCode && step === "verify";
+  const showLoginCode = mode === "login" && showCode;
   const showPassword = (mode === "reset" && step === "verify") || (mode === "login" && method === "password");
   const ready = validEmail && (!showCode || /^\d{6}$/.test(code)) && (!showPassword || password.length >= (mode === "reset" ? 8 : 6));
-  const buttonLabel = sending ? "正在发送…" : busy ? "请稍候…" : needsCode && step === "email" ? "获取验证码" : mode === "register" ? "创建账号" : mode === "reset" ? "保存新密码" : "登录";
+  const buttonLabel = showLoginCode ? "登录" : sending ? "正在发送…" : busy ? "请稍候…" : needsCode && step === "email" ? "获取验证码" : mode === "register" ? "创建账号" : mode === "reset" ? "保存新密码" : "登录";
+  const sendLabel = sending ? (showLoginCode ? "发送中…" : "取消等待")
+    : seconds > 0 ? `${seconds}${showLoginCode ? " 秒后重发" : "s 后重发"}` : "重新发送";
   const title = mode === "reset" ? "重设密码" : showCode ? "输入验证码" : mode === "register" ? "创建账号" : showPassword ? "密码登录" : "登录";
   const feedbackText = feedback.error ? feedback.text : capsLock ? "大写锁定已开启" : feedback.text || (sending ? "正在发送验证码…" : "");
-  // Sending is already expressed by the primary action and delivery controls.
-  // Keep the live announcement without adding another visible paragraph.
+  // Announce delivery changes without duplicating the visible sending state.
   const quietFeedback = !feedback.error && !capsLock && (feedback.quiet || (!feedback.text && sending));
   const awaitingEntrance = !entranceReady && renderer !== "fallback";
   const presentation = useMemo<ClothLoginState>(() => ({
@@ -102,6 +105,10 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
     cloth.current?.update(presentation);
   }, [presentation, email, code, password, visible]);
 
+  useLayoutEffect(() => {
+    if (mode === "reset" && showCode) codeInput.current?.focus();
+  }, [mode, showCode]);
+
   useEffect(() => {
     mounted.current = true;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
@@ -117,9 +124,16 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
   const clearFeedback = () => setFeedback({ text: "", error: false });
   const changeMode = (next: Mode) => {
     if (submitting.current) return;
-    stopSend(); setMode(next); setStep("email"); setMethod(next === "login" && mode === "reset" ? "password" : "code");
+    const returningToPasswordLogin = next === "login" && mode === "reset";
+    const previousFocus = document.activeElement;
+    stopSend(); setMode(next); setStep("email"); setMethod(returningToPasswordLogin ? "password" : "code");
     setCode(""); setPassword(""); setVisible(false); setCapsLock(false); clearFeedback();
-    window.requestAnimationFrame(() => emailInput.current?.focus());
+    window.requestAnimationFrame(() => {
+      const activeField = document.activeElement;
+      // The user may have already focused the new password field before this frame.
+      if (returningToPasswordLogin && activeField !== document.body && activeField !== previousFocus) return;
+      emailInput.current?.focus();
+    });
   };
   const changeMethod = () => {
     if (submitting.current) return;
@@ -139,22 +153,33 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
     sendRequest.current = controller;
     const version = ++sendVersion.current;
     const target = key;
-    setStep("verify"); setSending(true);
-    window.requestAnimationFrame(() => codeInput.current?.focus());
+    const waitForResetDelivery = mode === "reset" && step === "email";
+    const openVerification = () => {
+      setStep("verify");
+      if (!waitForResetDelivery) window.requestAnimationFrame(() => codeInput.current?.focus());
+    };
+    setSending(true);
+    if (!waitForResetDelivery) openVerification();
     // Preserve cooldown even if cancelled after the server has already sent mail.
     deadlines.current.set(target, Date.now() + 60000); setNow(Date.now());
     try {
       const result = mode === "reset" ? await requestPasswordReset(address, controller.signal)
         : await requestEmailLoginCode(address, mode, controller.signal);
       if (!mounted.current || version !== sendVersion.current) return;
+      if (waitForResetDelivery) openVerification();
       const developmentCode = "developmentCode" in result ? result.developmentCode : undefined;
       if (typeof developmentCode === "string") setCode(developmentCode);
       setFeedback({ text: typeof developmentCode === "string" ? "开发环境验证码已自动填入。" : result.message, error: false, quiet: true });
     } catch (error) {
       if (!mounted.current || version !== sendVersion.current) return;
-      // The server still enforces its resend limit if an upstream request was accepted.
-      if (error instanceof EmailCodeRequestError && (error.status === 502 || error.status === 503)) {
+      const status = error instanceof EmailCodeRequestError ? error.status : undefined;
+      const resetEmailNotFound = mode === "reset" && status === 404;
+      if (status === 502 || status === 503 || resetEmailNotFound) {
         deadlines.current.delete(target);
+        if (resetEmailNotFound) editEmail();
+      } else if (waitForResetDelivery) {
+        // A rate limit or an uncertain response may still correspond to a usable code.
+        openVerification();
       }
       setFeedback({ text: authErrorMessage(error, "发送失败，请稍后重试。"), error: true });
     } finally {
@@ -168,7 +193,7 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
       if (seconds > 0) {
         setStep("verify");
         setFeedback({ text: "如果已收到邮件，可继续输入验证码。", error: false, quiet: true });
-        window.requestAnimationFrame(() => codeInput.current?.focus());
+        if (mode !== "reset") window.requestAnimationFrame(() => codeInput.current?.focus());
       } else await sendCode();
       return;
     }
@@ -193,13 +218,13 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
 
   return <main ref={loginRoot} id="cloth-character-login" className="login-page auth-page" data-renderer={renderer} data-entered={entranceReady || renderer === "fallback"}>
     <header className="site-header">
-      <a className="site-brand" href="/" aria-label="NoteFlow 首页">NoteFlow<span>.</span></a>
+      <a className="site-brand" href={appBasePath} aria-label="知流首页">知流<span>.</span></a>
     </header>
     <div className="page-main">
       <form className="auth-form" data-mode={mode} data-step={step} onSubmit={submit} aria-busy={busy || sending} aria-label={title} aria-describedby={feedback.text ? `${id}-feedback` : undefined}
         onKeyDown={event => { if (event.key === "Enter" && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault(); }}>
         <h1 className="sr-only">{title}</h1>
-        <section className="cl-scene" aria-label="NoteFlow 账号登录">
+        <section className="cl-scene" aria-label="知流账号登录">
           <canvas className="cl-shadow" aria-hidden="true" />
           <canvas className="cl-cloth" aria-hidden="true" />
           <div className="cl-drag-surface" aria-hidden="true" />
@@ -222,9 +247,10 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
                   onPointerDownCapture={prepareAutofillEditing}
                   aria-describedby={`${id}-destination`} onChange={event => { stopSend(); setCode(event.target.value.replace(/\D/g, "").slice(0, 6)); clearFeedback(); }} />
                 <span className="cl-field-weave" aria-hidden="true" />
-                <button type="button" className="auth-text auth-send" aria-label={sending ? "取消等待" : seconds > 0 ? `${seconds}s 后重发` : "重新发送验证码"} disabled={busy || (!sending && seconds > 0)} onClick={() => {
+                <button type="button" className="auth-text auth-send" aria-label={sending || seconds > 0 ? sendLabel : "重新发送验证码"}
+                  disabled={busy || (sending ? showLoginCode : seconds > 0)} onClick={() => {
                   if (sending) { stopSend(); setFeedback({ text: "已停止等待；若邮件已发送，仍可使用验证码。", error: false }); } else void sendCode();
-                }}>{sending ? "取消等待" : seconds > 0 ? `${seconds}s 后重发` : "重新发送"}</button></div>}
+                }}>{sendLabel}</button></div>}
               {showPassword && <div className="cl-field cl-password-field"><label className="sr-only" htmlFor={`${id}-password`}>{mode === "reset" ? "新密码" : "密码"}</label>
                 <input className="cl-password cl-input" ref={passwordInput} id={`${id}-password`} name="password" type={visible ? "text" : "password"} autoComplete={mode === "reset" ? "new-password" : "current-password"}
                   onPointerDownCapture={prepareAutofillEditing}

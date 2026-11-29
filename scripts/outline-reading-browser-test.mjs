@@ -58,7 +58,17 @@ try{
   await page.evaluate(()=>{const a=window.readingTest.api;window.originalReadingDoc=a.editor.state.doc;window.originalReadingSelection=a.editor.state.selection;a.updates=a.scans=a.serializations=a.headingReads=a.selectionUpdates=0;});
   await scrollTo(page,target);
   if(baseline){const active=await page.locator('.chapter-rail-item.is-active').textContent();console.log(JSON.stringify({baselineRef:'d7ba25b',expected:'小节 10-4',actual:active}));assert(active.includes('小节 10-4'),'Scrolling without editing must update the active chapter');}
-  if(width===320){await page.getByRole('button',{name:'展开目录',exact:true}).click();await expectActive(page,target,'[aria-label="本文目录"]');}
+  if(width===320){
+   const launcher=page.getByRole('button',{name:'展开目录',exact:true});
+   const outline=page.getByRole('dialog',{name:'本文目录',exact:true});
+   await launcher.tap();
+   assert(await outline.evaluate(n=>n.matches(':modal')&&n.contains(document.activeElement)),'Opening the mobile outline makes the rest of the page inert and moves focus inside');
+   await page.keyboard.press('Escape');
+   await outline.waitFor({state:'hidden'});
+   assert(await launcher.evaluate(n=>document.activeElement===n),'Escape restores focus to the outline button');
+   await launcher.tap();
+   await expectActive(page,target,'[aria-label="本文目录"]');
+  }
   else await expectActive(page,target);
   if(width!==320)assert.deepEqual(await tickGeometry(),initialTicks,'reading and branch expansion do not move compact ticks');
   const scope=width===320?page.getByRole('dialog',{name:'本文目录',exact:true}):page.locator('.chapter-rail');

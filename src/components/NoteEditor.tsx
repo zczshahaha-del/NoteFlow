@@ -1,9 +1,10 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import {
   Bold,
   Code2,
+  Eraser,
   Highlighter,
   Italic,
   Link,
@@ -11,8 +12,8 @@ import {
   ListOrdered,
   Menu,
   MessageSquarePlus,
+  Ellipsis,
   Quote,
-  RefreshCw,
   Strikethrough,
   Sparkles,
   Underline as UnderlineIcon,
@@ -39,9 +40,12 @@ import { headingNumberPrefixLength } from "../utils/headingNumbering";
 import { updateHeadingDocumentTitle } from "../editor/headingDecorations";
 import { getDocumentHeadings, getDocumentOutlineHeadings, getEditorMarkdown, type TiptapHeading } from "../editor/documentCache";
 import { captureSelectionEdit, type SelectionEditSnapshot } from "../editor/quickSelectionEdit";
+import { captureSelectionSurroundings } from "../editor/selectionChatContext";
 import SelectionQuickEdit from "./SelectionQuickEdit";
+import NoteConflictNotice from "./NoteConflictNotice";
 
 const VersionHistoryPanel = lazy(() => import("./VersionHistoryPanel"));
+const selectionToolbarKey = "noteSelectionToolbar";
 const selectionToolbarAppendTo = () => document.body;
 const selectionToolbarShouldShow = ({
   editor,
@@ -161,15 +165,41 @@ function SelectionToolbarButton({
 
 function NoteSelectionToolbar({
   editor,
+  compact,
   onAddToChat,
   onAddLink,
   onQuickEdit,
 }: {
   editor: Editor;
+  compact: boolean;
   onAddToChat: () => void;
   onAddLink: () => void;
   onQuickEdit: () => void;
 }) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const moreActions = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!compact || !moreOpen) return;
+    const closeMore = () => setMoreOpen(false);
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!moreButton.current?.contains(target) && !moreActions.current?.contains(target)) closeMore();
+    };
+    editor.on("selectionUpdate", closeMore);
+    document.addEventListener("pointerdown", closeOnOutsidePress, true);
+    return () => {
+      editor.off("selectionUpdate", closeMore);
+      document.removeEventListener("pointerdown", closeOnOutsidePress, true);
+    };
+  }, [compact, editor, moreOpen]);
+  useLayoutEffect(() => {
+    if (!editor.isDestroyed) editor.commands.setMeta(selectionToolbarKey, "updatePosition");
+  }, [compact, editor, moreOpen]);
+  useEffect(() => {
+    if (!compact) setMoreOpen(false);
+  }, [compact]);
+
   // Keep selection formatting reactive without redrawing the note, outline
   // and chapter rail for every caret move. Only these primitive flags matter.
   const active = useEditorState({
@@ -187,19 +217,8 @@ function NoteSelectionToolbar({
       blockquote: current.isActive("blockquote"),
     }),
   });
-  return (
+  const extraActions = (
     <>
-      <button type="button" className="selection-toolbar-button selection-ai-button" onMouseDown={event => event.preventDefault()} onClick={onQuickEdit} aria-label="AI 改一下"><Sparkles size={15} />AI 改一下</button>
-      <SelectionToolbarButton label="加入对话" onClick={onAddToChat}>
-        <MessageSquarePlus size={15} />
-      </SelectionToolbarButton>
-      <span className="selection-toolbar-divider" aria-hidden="true" />
-      <SelectionToolbarButton label="加粗" active={active.bold} onClick={() => editor.chain().focus().toggleBold().run()}>
-        <Bold size={15} />
-      </SelectionToolbarButton>
-      <SelectionToolbarButton label="斜体" active={active.italic} onClick={() => editor.chain().focus().toggleItalic().run()}>
-        <Italic size={15} />
-      </SelectionToolbarButton>
       <SelectionToolbarButton label="下划线" active={active.underline} onClick={() => editor.chain().focus().toggleUnderline().run()}>
         <UnderlineIcon size={15} />
       </SelectionToolbarButton>
@@ -229,8 +248,36 @@ function NoteSelectionToolbar({
         <Quote size={15} />
       </SelectionToolbarButton>
       <SelectionToolbarButton label="清除格式" onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()}>
-        <RefreshCw size={15} />
+        <Eraser size={15} />
       </SelectionToolbarButton>
+    </>
+  );
+  return (
+    <>
+      <button type="button" className="selection-toolbar-button selection-ai-button" onMouseDown={event => event.preventDefault()} onClick={onQuickEdit} aria-label="AI 改一下"><Sparkles size={15} />AI 改一下</button>
+      <SelectionToolbarButton label="加入对话" onClick={onAddToChat}>
+        <MessageSquarePlus size={15} />
+      </SelectionToolbarButton>
+      <span className="selection-toolbar-divider" aria-hidden="true" />
+      <SelectionToolbarButton label="加粗" active={active.bold} onClick={() => editor.chain().focus().toggleBold().run()}>
+        <Bold size={15} />
+      </SelectionToolbarButton>
+      <SelectionToolbarButton label="斜体" active={active.italic} onClick={() => editor.chain().focus().toggleItalic().run()}>
+        <Italic size={15} />
+      </SelectionToolbarButton>
+      {compact ? (
+        <>
+          <button ref={moreButton} type="button" className={`selection-toolbar-button${moreOpen ? " is-active" : ""}`}
+            aria-label="更多" aria-expanded={moreOpen} title="更多"
+            onMouseDown={event => event.preventDefault()} onClick={() => setMoreOpen(open => !open)}>
+            <Ellipsis size={17} />
+          </button>
+          {moreOpen && <div ref={moreActions} className="selection-toolbar-extra" role="group" aria-label="更多格式"
+            onClick={() => setMoreOpen(false)}>
+            {extraActions}
+          </div>}
+        </>
+      ) : extraActions}
     </>
   );
 }
@@ -286,6 +333,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
     fileContents,
     noteSaveState,
     retryNoteSave,
+    setSelectedFileId,
     pendingEditorSelection,
     pendingSourceFocus,
     updateFileContent,
@@ -300,12 +348,15 @@ function NoteEditorDocument({ onReady, presented = true }: {
   const rawContent = selectedFile
     ? (fileContents[selectedFile.id] ?? selectedFile.content ?? "")
     : "";
+  const saveConflict = noteSaveState.conflict;
   const [titleDraft, setTitleDraft] = useState(
     selectedFile?.name.replace(/\.md$/i, "") ?? "未命名笔记"
   );
   const titleEditingRef = useRef(false);
   const [versionHistoryOpen, setVersionHistoryOpen] = useState(false);
   const [mobileOutlineOpen, setMobileOutlineOpen] = useState(false);
+  const mobileOutlineDialog = useRef<HTMLDialogElement>(null);
+  const mobileOutlineButton = useRef<HTMLButtonElement>(null);
   const [bodyEditing, setBodyEditing] = useState(false);
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkDraft, setLinkDraft] = useState("");
@@ -316,8 +367,23 @@ function NoteEditorDocument({ onReady, presented = true }: {
   const uploadControllerRef = useRef<AbortController | null>(null);
   const [backendSections, setBackendSections] = useState<NoteSectionRecord[]>([]);
   const [documentScroller, setDocumentScroller] = useState<HTMLDivElement | null>(null);
-  const toolbarOptions = useMemo(() => ({ ...selectionToolbarOptions, scrollTarget: documentScroller ?? undefined }), [documentScroller]);
   const isMobile = useMediaQuery("(max-width: 767px)");
+  const toolbarOptions = useMemo(() => ({
+    ...selectionToolbarOptions,
+    flip: isMobile ? { padding: 12 } : false as const,
+    scrollTarget: documentScroller ?? undefined,
+  }), [documentScroller, isMobile]);
+  useLayoutEffect(() => {
+    const dialog = mobileOutlineDialog.current;
+    if (!dialog) return;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [isMobile, mobileOutlineOpen]);
+
+  useEffect(() => {
+    if (!isMobile) setMobileOutlineOpen(false);
+  }, [isMobile]);
+
   // Extensions belong to this note's editor lifecycle; a rename updates only
   // decorative title context below, never recreates the editor/history.
   const extensions = useMemo(() => createNoteFlowTiptapExtensions(selectedFile?.name.replace(/\.md$/i, "") ?? ""), [selectedFileId]);
@@ -384,7 +450,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
 
   useEffect(() => {
     if (!editor || editor.isDestroyed || getEditorMarkdown(editor) === rawContent) return;
-    editor.commands.setContent(rawContent, { contentType: "markdown", emitUpdate: false });
+    editor.chain().setMeta("addToHistory", false).setContent(rawContent, { contentType: "markdown", emitUpdate: false }).run();
   }, [editor, rawContent]);
 
   useEffect(() => {
@@ -546,6 +612,12 @@ function NoteEditorDocument({ onReady, presented = true }: {
     );
   }
 
+  const closeMobileOutline = () => {
+    mobileOutlineDialog.current?.close();
+    setMobileOutlineOpen(false);
+    mobileOutlineButton.current?.focus({ preventScroll: true });
+  };
+
   const scrollToHeading = (id: string) => {
     const position = headingPositions.get(id);
     if (position === undefined) return;
@@ -554,7 +626,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
     window.requestAnimationFrame(() => {
       if (!editor.isDestroyed) smoothScrollToEditorHeading(editor, position);
     });
-    if (mobileOutlineOpen) setMobileOutlineOpen(false);
+    if (mobileOutlineOpen) closeMobileOutline();
   };
 
   const addCurrentSelectionToChat = () => {
@@ -566,6 +638,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
       text,
       noteId: selectedFile.id,
       noteTitle: titleDraft || selectedFile.name.replace(/\.md$/i, ""),
+      surroundings: captureSelectionSurroundings(editor),
     });
   };
 
@@ -608,7 +681,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
       groups={headingGroups}
       activeId={activeId}
       onHeadingClick={scrollToHeading}
-      onClose={() => setMobileOutlineOpen(false)}
+      onClose={closeMobileOutline}
     />
   );
 
@@ -616,15 +689,21 @@ function NoteEditorDocument({ onReady, presented = true }: {
     <main className="document-editor document-canvas nf-prose-refined relative flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
       {isMobile && <div className="mobile-note-header" role="toolbar" aria-label="笔记导航">
         <span className="mobile-note-name">{titleDraft || "未命名笔记"}</span>
-        {headings.length > 1 ? <button type="button" className="mobile-note-outline"
-          onClick={() => setMobileOutlineOpen(true)} aria-label="展开目录"><Menu size={18} /></button> : <span className="mobile-note-outline-space" />}
+        {headings.length > 1 ? <button ref={mobileOutlineButton} type="button" className="mobile-note-outline"
+          onClick={() => setMobileOutlineOpen(true)} aria-haspopup="dialog" aria-label="展开目录"><Menu size={18} /></button> : <span className="mobile-note-outline-space" />}
       </div>}
       <div className="relative flex min-h-0 flex-1">
-        {mobileOutlineOpen && (
-          <div className="absolute inset-0 z-[65] flex justify-end" role="dialog" aria-modal="true" aria-label="本文目录">
-            <button type="button" className="drawer-backdrop absolute inset-0" onClick={() => setMobileOutlineOpen(false)} aria-label="关闭本文目录" />
-            <aside className="drawer-surface relative h-full w-[340px] max-w-[86vw] border-l border-jelly-border shadow-[-18px_0_46px_rgba(15,23,42,0.08)]">{outline}</aside>
-          </div>
+        {isMobile && mobileOutlineOpen && (
+          <dialog ref={mobileOutlineDialog} className="mobile-note-outline-dialog drawer-surface" aria-label="本文目录"
+            onCancel={event => {
+              event.preventDefault();
+              closeMobileOutline();
+            }}
+            onClick={event => {
+              if (event.target === event.currentTarget) closeMobileOutline();
+            }}>
+            {outline}
+          </dialog>
         )}
 
         <section className="flex min-w-0 flex-1 flex-col">
@@ -661,6 +740,9 @@ function NoteEditorDocument({ onReady, presented = true }: {
                     if (name !== selectedFile.name.replace(/\.md$/i, "")) updateNodeName(selectedFile.id, name + ".md");
                   }}
                   matchingBodyTitle={matchingBodyTitle} bodyEditing={bodyEditing} />
+                {saveConflict && findFileById(treeData, saveConflict.copyId) &&
+                  <NoteConflictNotice key={saveConflict.copyId} conflict={saveConflict}
+                    onOpenCopy={() => setSelectedFileId(saveConflict.copyId)} />}
                 {(noteSaveState.status === 'error' || noteSaveState.status === 'offline') && <div className="nf-note-feedback">
                   <OperationFeedback onRetry={() => retryNoteSave(selectedFile.id)} retryLabel={noteSaveState.status === 'offline' ? '立即同步' : '重试保存'}>
                     <strong>{noteSaveState.status === 'offline' ? '正文已留在本机，等待同步' : '正文未能同步到服务器'}</strong>
@@ -687,7 +769,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
                 >
                   {documentScroller && <BubbleMenu
                     editor={editor}
-                    pluginKey="noteSelectionToolbar"
+                    pluginKey={selectionToolbarKey}
                     appendTo={selectionToolbarAppendTo}
                     shouldShow={showSelectionToolbar}
                     options={toolbarOptions}
@@ -697,6 +779,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
                   >
                     <NoteSelectionToolbar
                       editor={editor}
+                      compact={isMobile}
                       onAddToChat={addCurrentSelectionToChat}
                       onAddLink={() => setLinkOpen(true)}
                       onQuickEdit={() => {
@@ -714,7 +797,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
         </section>
       </div>
 
-      {!isMobile && headings.length > 1 && !mobileOutlineOpen && (
+      {!isMobile && headings.length > 1 && (
         <ChapterRail headings={visibleHeadings} groups={headingGroups} activeId={activeId} onHeadingClick={scrollToHeading} />
       )}
 

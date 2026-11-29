@@ -252,7 +252,7 @@ async def _issue_email_code(
         delivered = False
     if delivered:
         return EmailCodeRequestResponse(message="验证码已发送，请检查邮箱。")
-    if cfg.ENVIRONMENT != "production":
+    if cfg.ENVIRONMENT != "production" and purpose != "reset_password":
         return EmailCodeRequestResponse(
             message="开发环境验证码已生成。",
             developmentCode=code,

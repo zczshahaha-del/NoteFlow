@@ -95,7 +95,8 @@
    The input exclusively owns its opaque text; there is no Canvas text mirror. */
 #cloth-character-login .cl-input:is(:autofill, :-webkit-autofill) { -webkit-background-clip:text; background-clip:text; }
 #cloth-character-login .cl-field:has(.cl-input[aria-invalid="true"],.cl-input:user-invalid) { border-bottom-color:var(--page-error); }
-#cloth-character-login .cl-password { padding-right:42px; }
+/* Align the editable content edge with the password toggle hit area. */
+#cloth-character-login .cl-password { padding-right:44px; }
 #cloth-character-login .cl-password-toggle { position:absolute; z-index:3; right:0; top:0; width:44px; height:44px; padding:0; border:0; background:transparent; color:var(--cl-soft); display:flex; align-items:center; justify-content:center; pointer-events:auto; touch-action:manipulation; }
 #cloth-character-login .cl-password-toggle:hover { color:var(--cl-ink); }
 #cloth-character-login .cl-enter { height:48px; touch-action:manipulation; }

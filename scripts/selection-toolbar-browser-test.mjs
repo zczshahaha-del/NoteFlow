@@ -35,24 +35,40 @@ async function select(page){
 async function settle(page){await page.evaluate(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));await Promise.all(document.getAnimations().filter(a=>a.effect?.getComputedTiming().iterations!==Infinity).map(a=>a.finished.catch(()=>{})));});}
 async function geometry(page){return page.locator('.tiptap-selection-toolbar').evaluate(n=>{const r=n.getBoundingClientRect(),s=getComputedStyle(n),b=n.querySelector('button[aria-label="加入对话"]'),bs=getComputedStyle(b),svg=getComputedStyle(b.querySelector('svg'));return{width:r.width,height:r.height,left:r.left,right:r.right,top:r.top,bottom:r.bottom,viewport:innerWidth,bodyWidth:document.documentElement.scrollWidth,radius:s.borderRadius,surface:s.backgroundColor,shadow:s.boxShadow,buttonWidth:b.getBoundingClientRect().width,buttonHeight:b.getBoundingClientRect().height,icon:svg.width,stroke:svg.strokeWidth,buttonShadow:bs.boxShadow,buttonsFit:Array.from(n.querySelectorAll('button')).every(b=>{const q=b.getBoundingClientRect();return q.left>=r.left&&q.right<=r.right&&q.top>=r.top&&q.bottom<=r.bottom;})};});}
 try{
-  for(const [width,touch] of [[1280,false],[736,false],[320,true]]){
+  for(const [width,touch] of [[1280,false],[736,false],[390,true],[320,true]]){
     const context=await browser.newContext({viewport:{width,height:900},hasTouch:touch,isMobile:touch,deviceScaleFactor:1});
     const errors=[],requests=[];await context.route('**/*',r=>{requests.push(r.request().url());return r.abort();});
     const page=await context.newPage();page.setDefaultTimeout(12000);page.on('pageerror',e=>errors.push(e.message));
     await page.setContent('<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><style>'+css+'</style></head><body><div id="root" style="display:flex;height:100vh"></div><script type="module">'+source+'</script></body></html>');
     await page.waitForFunction(()=>window.toolbarTest?.api.editor);await select(page);await settle(page);
     const bar=page.locator('.tiptap-selection-toolbar');
-    assert.deepEqual(await bar.locator('button').evaluateAll(n=>n.map(b=>b.getAttribute('aria-label'))),['AI 改一下','加入对话','加粗','斜体','下划线','删除线','高亮','行内代码','添加链接','无序列表','有序列表','引用','清除格式']);
-    const initial=await geometry(page);assert(initial.buttonsFit,JSON.stringify(initial));assert(initial.left>=0&&initial.right<=width,JSON.stringify(initial));assert(initial.top>=0,JSON.stringify(initial));assert.equal(initial.bodyWidth,width);assert.equal(initial.radius,'12px');assert.equal(initial.stroke,'1.7px');assert.equal(initial.icon,'15px');assert.equal(initial.surface,'rgb(252, 252, 253)');assert.equal(initial.buttonWidth,touch?44:31);assert.equal(initial.buttonShadow,'none');
-    assert.equal(await page.locator('.note-content').evaluate(n=>getComputedStyle(n).color),'rgb(41, 42, 40)');assert.equal(await page.evaluate(()=>window.toolbarTest.api.updates.length),0,'Showing the toolbar must not edit a note');
+    const compact = width < 768;
+    const primary = ['AI 改一下','加入对话','加粗','斜体'];
+    const secondary = ['下划线','删除线','高亮','行内代码','添加链接','无序列表','有序列表','引用','清除格式'];
+    const toolbarLabels = () => bar.locator('button').evaluateAll(nodes => nodes.map(button => button.getAttribute('aria-label')));
+    assert.deepEqual(await toolbarLabels(), compact ? [...primary, '更多'] : [...primary, ...secondary]);
+    const initial=await geometry(page);assert(initial.buttonsFit,JSON.stringify(initial));assert(initial.left>=0&&initial.right<=width,JSON.stringify(initial));assert(initial.top>=0,JSON.stringify(initial));assert.equal(initial.bodyWidth,width);assert.equal(initial.radius,'12px');assert.equal(initial.stroke,'1.7px');assert.equal(initial.icon,'15px');assert.equal(initial.surface,'rgb(249, 248, 247)');assert.equal(initial.buttonWidth,touch?44:31);assert.equal(initial.buttonShadow,'none');
+    assert.equal(await page.locator('.note-content').evaluate(n=>getComputedStyle(n).color),'rgb(44, 44, 43)');assert.equal(await page.evaluate(()=>window.toolbarTest.api.updates.length),0,'Showing the toolbar must not edit a note');
     await page.screenshot({path:join(output,'light-'+width+'.png')});
-    const bold=bar.getByRole('button',{name:'加粗',exact:true});await bold.hover();await settle(page);assert.equal(await bold.evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(243, 244, 246)');
+    const bold=bar.getByRole('button',{name:'加粗',exact:true});await bold.hover();await settle(page);assert.equal(await bold.evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(243, 242, 240)');
     const range=await page.evaluate(()=>({from:window.toolbarTest.api.editor.state.selection.from,to:window.toolbarTest.api.editor.state.selection.to}));
     await bold.click();await page.waitForFunction(()=>document.querySelector('[aria-label="加粗"].selection-toolbar-button')?.classList.contains('is-active'));await settle(page);
     assert.deepEqual(await page.evaluate(()=>({from:window.toolbarTest.api.editor.state.selection.from,to:window.toolbarTest.api.editor.state.selection.to})),range);
     assert.equal(await bold.evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(232, 241, 248)');assert.match(await page.evaluate(()=>window.toolbarTest.slice.fileContents['toolbar-synthetic']),/\*\*Go 允许在/);
     await page.keyboard.press('ControlOrMeta+z');await page.waitForFunction(()=>!document.querySelector('[aria-label="加粗"].selection-toolbar-button')?.classList.contains('is-active'));
-    await select(page);await bar.getByRole('button',{name:'添加链接',exact:true}).click();await page.getByRole('textbox',{name:'链接地址',exact:true}).waitFor({state:'visible'});await page.getByRole('button',{name:'取消添加链接',exact:true}).click();
+    await select(page);
+    if (compact) {
+      assert(initial.height <= 56, 'The compact toolbar starts as a single row');
+      const more = bar.getByRole('button', {name:'更多',exact:true});
+      await more.click();
+      await settle(page);
+      assert.deepEqual(await toolbarLabels(), [...primary, '更多', ...secondary]);
+      const expanded = await geometry(page);
+      assert(expanded.buttonsFit && expanded.left >= 0 && expanded.right <= width && expanded.top >= 0, JSON.stringify(expanded));
+      assert.equal(await page.evaluate(() => window.toolbarTest.api.editor.state.selection.empty), false);
+    }
+    await bar.getByRole('button',{name:'添加链接',exact:true}).click();await page.getByRole('textbox',{name:'链接地址',exact:true}).waitFor({state:'visible'});await page.getByRole('button',{name:'取消添加链接',exact:true}).click();
+    if (compact) assert.deepEqual(await toolbarLabels(), [...primary, '更多']);
     await select(page);await bar.getByRole('button',{name:'加入对话',exact:true}).click();assert.equal(await page.evaluate(()=>window.toolbarTest.api.chat.length),1);
     await select(page);await bold.focus();await page.keyboard.press('Tab');const italic=bar.getByRole('button',{name:'斜体',exact:true});assert.equal(await italic.evaluate(n=>document.activeElement===n),true);assert.equal(await italic.evaluate(n=>getComputedStyle(n).outlineStyle),'solid');assert.equal(await italic.evaluate(n=>getComputedStyle(n).outlineWidth),'2px');
     await page.evaluate(()=>document.documentElement.classList.add('theme-dark'));await settle(page);const dark=await geometry(page);assert.equal(dark.surface,'rgb(37, 43, 51)');assert.equal(await italic.evaluate(n=>getComputedStyle(n).backgroundColor),'rgb(54, 63, 74)');
