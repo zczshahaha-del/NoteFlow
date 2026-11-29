@@ -2,6 +2,8 @@
 
 知流（NoteFlow）是一款个人知识库应用，采用 React 前端、FastAPI 后端、PostgreSQL + pgvector 持久化存储和 Redis 基础设施，并集成了 DeepSeek AI 能力。
 
+产品介绍与操作实录见 [知流官网](https://zhiliu-noteflow.dev55-wuhan.chatgpt.site/)。[官网源码](website/)
+
 ## 产品方向
 
 知流正在统一为登录后的单一工作台：
