@@ -12,6 +12,7 @@ import {
   ListOrdered,
   Menu,
   MessageSquarePlus,
+  Ellipsis,
   Quote,
   Strikethrough,
   Sparkles,
@@ -44,6 +45,7 @@ import SelectionQuickEdit from "./SelectionQuickEdit";
 import NoteConflictNotice from "./NoteConflictNotice";
 
 const VersionHistoryPanel = lazy(() => import("./VersionHistoryPanel"));
+const selectionToolbarKey = "noteSelectionToolbar";
 const selectionToolbarAppendTo = () => document.body;
 const selectionToolbarShouldShow = ({
   editor,
@@ -163,15 +165,41 @@ function SelectionToolbarButton({
 
 function NoteSelectionToolbar({
   editor,
+  compact,
   onAddToChat,
   onAddLink,
   onQuickEdit,
 }: {
   editor: Editor;
+  compact: boolean;
   onAddToChat: () => void;
   onAddLink: () => void;
   onQuickEdit: () => void;
 }) {
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreButton = useRef<HTMLButtonElement>(null);
+  const moreActions = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!compact || !moreOpen) return;
+    const closeMore = () => setMoreOpen(false);
+    const closeOnOutsidePress = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!moreButton.current?.contains(target) && !moreActions.current?.contains(target)) closeMore();
+    };
+    editor.on("selectionUpdate", closeMore);
+    document.addEventListener("pointerdown", closeOnOutsidePress, true);
+    return () => {
+      editor.off("selectionUpdate", closeMore);
+      document.removeEventListener("pointerdown", closeOnOutsidePress, true);
+    };
+  }, [compact, editor, moreOpen]);
+  useLayoutEffect(() => {
+    if (!editor.isDestroyed) editor.commands.setMeta(selectionToolbarKey, "updatePosition");
+  }, [compact, editor, moreOpen]);
+  useEffect(() => {
+    if (!compact) setMoreOpen(false);
+  }, [compact]);
+
   // Keep selection formatting reactive without redrawing the note, outline
   // and chapter rail for every caret move. Only these primitive flags matter.
   const active = useEditorState({
@@ -189,19 +217,8 @@ function NoteSelectionToolbar({
       blockquote: current.isActive("blockquote"),
     }),
   });
-  return (
+  const extraActions = (
     <>
-      <button type="button" className="selection-toolbar-button selection-ai-button" onMouseDown={event => event.preventDefault()} onClick={onQuickEdit} aria-label="AI 改一下"><Sparkles size={15} />AI 改一下</button>
-      <SelectionToolbarButton label="加入对话" onClick={onAddToChat}>
-        <MessageSquarePlus size={15} />
-      </SelectionToolbarButton>
-      <span className="selection-toolbar-divider" aria-hidden="true" />
-      <SelectionToolbarButton label="加粗" active={active.bold} onClick={() => editor.chain().focus().toggleBold().run()}>
-        <Bold size={15} />
-      </SelectionToolbarButton>
-      <SelectionToolbarButton label="斜体" active={active.italic} onClick={() => editor.chain().focus().toggleItalic().run()}>
-        <Italic size={15} />
-      </SelectionToolbarButton>
       <SelectionToolbarButton label="下划线" active={active.underline} onClick={() => editor.chain().focus().toggleUnderline().run()}>
         <UnderlineIcon size={15} />
       </SelectionToolbarButton>
@@ -233,6 +250,34 @@ function NoteSelectionToolbar({
       <SelectionToolbarButton label="清除格式" onClick={() => editor.chain().focus().unsetAllMarks().clearNodes().run()}>
         <Eraser size={15} />
       </SelectionToolbarButton>
+    </>
+  );
+  return (
+    <>
+      <button type="button" className="selection-toolbar-button selection-ai-button" onMouseDown={event => event.preventDefault()} onClick={onQuickEdit} aria-label="AI 改一下"><Sparkles size={15} />AI 改一下</button>
+      <SelectionToolbarButton label="加入对话" onClick={onAddToChat}>
+        <MessageSquarePlus size={15} />
+      </SelectionToolbarButton>
+      <span className="selection-toolbar-divider" aria-hidden="true" />
+      <SelectionToolbarButton label="加粗" active={active.bold} onClick={() => editor.chain().focus().toggleBold().run()}>
+        <Bold size={15} />
+      </SelectionToolbarButton>
+      <SelectionToolbarButton label="斜体" active={active.italic} onClick={() => editor.chain().focus().toggleItalic().run()}>
+        <Italic size={15} />
+      </SelectionToolbarButton>
+      {compact ? (
+        <>
+          <button ref={moreButton} type="button" className={`selection-toolbar-button${moreOpen ? " is-active" : ""}`}
+            aria-label="更多" aria-expanded={moreOpen} title="更多"
+            onMouseDown={event => event.preventDefault()} onClick={() => setMoreOpen(open => !open)}>
+            <Ellipsis size={17} />
+          </button>
+          {moreOpen && <div ref={moreActions} className="selection-toolbar-extra" role="group" aria-label="更多格式"
+            onClick={() => setMoreOpen(false)}>
+            {extraActions}
+          </div>}
+        </>
+      ) : extraActions}
     </>
   );
 }
@@ -322,8 +367,12 @@ function NoteEditorDocument({ onReady, presented = true }: {
   const uploadControllerRef = useRef<AbortController | null>(null);
   const [backendSections, setBackendSections] = useState<NoteSectionRecord[]>([]);
   const [documentScroller, setDocumentScroller] = useState<HTMLDivElement | null>(null);
-  const toolbarOptions = useMemo(() => ({ ...selectionToolbarOptions, scrollTarget: documentScroller ?? undefined }), [documentScroller]);
   const isMobile = useMediaQuery("(max-width: 767px)");
+  const toolbarOptions = useMemo(() => ({
+    ...selectionToolbarOptions,
+    flip: isMobile ? { padding: 12 } : false as const,
+    scrollTarget: documentScroller ?? undefined,
+  }), [documentScroller, isMobile]);
   useLayoutEffect(() => {
     const dialog = mobileOutlineDialog.current;
     if (!dialog) return;
@@ -720,7 +769,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
                 >
                   {documentScroller && <BubbleMenu
                     editor={editor}
-                    pluginKey="noteSelectionToolbar"
+                    pluginKey={selectionToolbarKey}
                     appendTo={selectionToolbarAppendTo}
                     shouldShow={showSelectionToolbar}
                     options={toolbarOptions}
@@ -730,6 +779,7 @@ function NoteEditorDocument({ onReady, presented = true }: {
                   >
                     <NoteSelectionToolbar
                       editor={editor}
+                      compact={isMobile}
                       onAddToChat={addCurrentSelectionToChat}
                       onAddLink={() => setLinkOpen(true)}
                       onQuickEdit={() => {
