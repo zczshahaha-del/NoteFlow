@@ -34,8 +34,10 @@ import {
   makeKnowledgeJsonName,
 } from "../utils/exportKnowledgeZip";
 import {
+  changeDisplayName,
   confirmEmailChange,
   requestEmailChange,
+  type AuthDisplayName,
   type AuthSession,
 } from "../services/auth";
 import OverlayDialog, { useSurfacePresence } from "./OverlayDialog";
@@ -57,11 +59,63 @@ export interface AccountMenuProps {
   userEmail: string;
   userEmailVerified?: boolean;
   userName?: string;
+  onDisplayNameChanged?: (profile: AuthDisplayName) => void;
   onEmailChanged?: (session: AuthSession) => void;
   onSignOut: () => void | Promise<void>;
   compact?: boolean;
   active?: boolean;
   trashCount?: number;
+}
+
+function DisplayNameSettings({ name, onChanged }: { name: string; onChanged: (profile: AuthDisplayName) => void }) {
+  const formId = useId();
+  const actionRef = useRef<HTMLButtonElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const canSave = !!draft?.trim() && draft.trim() !== name;
+
+  async function save() {
+    if (draft === null || !canSave || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      onChanged(await changeDisplayName(draft.trim()));
+      setDraft(null);
+      requestAnimationFrame(() => actionRef.current?.focus({ preventScroll: true }));
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "显示名称保存失败");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <>
+    <div className="nf-settings-line">
+      <div><h3>显示名称</h3><p>{name || "我的账号"}</p></div>
+      <button ref={actionRef} type="button" className="nf-button nf-settings-action" aria-label="编辑显示名称"
+        aria-expanded={draft !== null} aria-controls={draft === null ? undefined : formId} disabled={busy}
+        onClick={() => {
+          setError("");
+          if (draft === null) {
+            setDraft(name);
+            requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }));
+          } else {
+            setDraft(null);
+          }
+        }}><Pencil size={14} strokeWidth={1.65} aria-hidden="true" />编辑</button>
+    </div>
+    {draft !== null && <form className="nf-email-form" id={formId} onSubmit={event => { event.preventDefault(); void save(); }}>
+      <label htmlFor={formId + "-name"}>新的显示名称</label>
+      <div className="nf-email-controls">
+        <input ref={inputRef} id={formId + "-name"} type="text" autoComplete="nickname" maxLength={60} disabled={busy}
+          value={draft} className="nf-input" onChange={event => { setDraft(event.target.value); setError(""); }} />
+        <button type="submit" className="nf-button nf-primary" disabled={!canSave || busy}>{busy ? "保存中…" : "保存"}</button>
+      </div>
+      {error && <p className="nf-notice nf-error" role="alert">{error}</p>}
+    </form>}
+  </>;
 }
 
 export default function AccountMenu({
@@ -71,6 +125,7 @@ export default function AccountMenu({
   userEmailVerified = false,
   userName,
   onEmailChanged,
+  onDisplayNameChanged,
   onSignOut,
   compact = false,
   active = true,
@@ -117,8 +172,9 @@ export default function AccountMenu({
   const importInputRef = useRef<HTMLInputElement>(null);
   const emailLocalPart = userEmail.split("@")[0];
   const displayName = userName?.trim();
-  const accountPrimary = displayName && !displayName.includes("@") &&
-    !(displayName === emailLocalPart && /^\d+$/.test(emailLocalPart)) ? displayName : "我的账号";
+  const visibleName = displayName && !displayName.includes("@") &&
+    !(displayName === emailLocalPart && /^\d+$/.test(emailLocalPart)) ? displayName : "";
+  const accountPrimary = visibleName || "我的账号";
   const avatarText = Array.from(accountPrimary)[0].toLocaleUpperCase();
   const avatar = accountPrimary !== "我的账号" && /\p{L}/u.test(avatarText) ? avatarText : <UserRound size={17} strokeWidth={1.6} aria-hidden="true" />;
   const settingsScrollRef = useRef<HTMLDivElement>(null);
@@ -387,6 +443,7 @@ export default function AccountMenu({
                 </>}
 
                 {settingsPage === "email" && <div className="nf-email-settings">
+                  {onDisplayNameChanged && <DisplayNameSettings name={visibleName} onChanged={onDisplayNameChanged} />}
                   <div className="nf-email-row">
                     <h3>登录邮箱</h3>
                     <div className="nf-email-address"><span>{userEmail}</span><small>{userEmailVerified ? "已验证" : "待验证"}</small></div>

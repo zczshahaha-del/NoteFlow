@@ -72,6 +72,40 @@ class EmailFlowTest(unittest.IsolatedAsyncioTestCase):
         return await self.client.post("/api/auth/register" if purpose == "register" else "/api/auth/email-code/confirm",
                                       json={"email": "owner@example.com", "code": code})
 
+    async def test_display_name_updates_current_account_only_and_survives_relogin(self):
+        owner = await self.seed(verified=True)
+        async with self.sessions() as db:
+            db.add(User(id="other-user", email="other@example.com", display_name="另一用户"))
+            await db.commit()
+
+        path = "/api/auth/me"
+        change = {"displayName": "  新显示名称  "}
+        credentials = {"email": owner.email, "password": "previous-password"}
+        self.assertEqual((await self.client.patch(path, json=change)).status_code, 401)
+        login = await self.client.post("/api/auth/login", json=credentials)
+        self.assertEqual(login.status_code, 200)
+        for invalid in (
+            {"displayName": " "},
+            {"displayName": "长" * 61},
+            {"displayName": "甲\n乙"},
+            {**change, "userId": "other-user"},
+        ):
+            self.assertIn((await self.client.patch(path, json=invalid)).status_code, {400, 422})
+
+        result = await self.client.patch(path, json=change)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json(), {"id": owner.id, "displayName": "新显示名称"})
+        self.assertNotIn("set-cookie", result.headers)
+        account = (await self.client.get(path)).json()["user"]
+        self.assertEqual((account["id"], account["email"], account["displayName"]), (owner.id, owner.email, "新显示名称"))
+        async with self.sessions() as db:
+            self.assertEqual((await db.get(User, "other-user")).display_name, "另一用户")
+
+        self.assertEqual((await self.client.post("/api/auth/logout")).status_code, 200)
+        login = await self.client.post("/api/auth/login", json=credentials)
+        self.assertEqual(login.status_code, 200)
+        self.assertEqual(login.json()["user"]["displayName"], "新显示名称")
+
     async def test_registration_requires_code_not_password_and_creates_only_after_proof(self):
         response = await self.client.post("/api/auth/register", json={"email": "owner@example.com", "password": "ignored-password"})
         self.assertEqual(response.status_code, 422)

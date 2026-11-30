@@ -6,6 +6,7 @@ import {
   loginWithEmailCode,
   logout,
   register,
+  type AuthDisplayName,
   type AuthSession,
 } from "../services/auth";
 import { sessionRejectedEvent } from "../services/api";
@@ -35,6 +36,12 @@ export function useAuthSession() {
     queryClient.setQueryData(authSessionQueryKey, nextSession);
   }, [queryClient]);
 
+  const updateDisplayName = useCallback(({ id, displayName }: AuthDisplayName) => {
+    const current = queryClient.getQueryData<AuthSession | null>(authSessionQueryKey);
+    if (current?.user.id !== id) return;
+    updateSession({ ...current, user: { ...current.user, displayName } });
+  }, [queryClient, updateSession]);
+
   const signIn = useCallback(async (email: string, password: string) => {
     updateSession(await login({ email, password }));
   }, [updateSession]);
@@ -61,5 +68,6 @@ export function useAuthSession() {
     signUp,
     signOut,
     updateSession,
+    updateDisplayName,
   };
 }
