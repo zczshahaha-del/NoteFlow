@@ -17,19 +17,21 @@ def settings_to_dict(settings: UserSettings) -> dict:
 
 
 async def get_or_create_user_settings(session, user_id: str) -> UserSettings:
-    result = await session.execute(select(UserSettings).where(UserSettings.user_id == user_id))
+    result = await session.execute(select(UserSettings).where(UserSettings.user_id == user_id).execution_options(populate_existing=True))
     settings = result.scalar_one_or_none()
     if settings is not None:
         return settings
 
-    settings = UserSettings(
-        user_id=user_id,
-        memory_enabled=True,
-        preferences={},
-    )
-    session.add(settings)
-    await session.flush()
-    return settings
+    if session.get_bind().dialect.name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+    else:
+        from sqlalchemy.dialects.postgresql import insert
+    now = datetime.utcnow()
+    stmt = insert(UserSettings).values(user_id=user_id, memory_enabled=True, preferences={},
+                                       created_at=now, updated_at=now)
+    await session.execute(stmt.on_conflict_do_nothing(index_elements=[UserSettings.user_id]))
+    return (await session.scalars(select(UserSettings).filter_by(user_id=user_id)
+                                  .execution_options(populate_existing=True))).one()
 
 
 async def is_user_memory_enabled(session, user_id: str) -> bool:

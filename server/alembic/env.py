@@ -12,7 +12,7 @@ from app.models.db import Base
 configuration = context.config
 configuration.set_main_option("sqlalchemy.url", cfg.DATABASE_URL)
 
-if configuration.config_file_name is not None:
+if configuration.config_file_name is not None and configuration.attributes.get("configure_logging", True):
     fileConfig(configuration.config_file_name)
 
 target_metadata = Base.metadata

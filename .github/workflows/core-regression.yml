@@ -50,10 +50,19 @@ jobs:
         run: |
           "$NOTEFLOW_BROWSER_EXECUTABLE" --version
           python scripts/quality_gate.py --profile core
-      - name: Verify the background index against PostgreSQL
+      - name: Verify database races, recovery and API contracts
         env:
           PYTHONPATH: server
           NOTEFLOW_RUN_DB_TESTS: 1
         run: |
           python -m alembic -c server/alembic.ini upgrade head
-          python -m unittest server.tests.test_database_integration.DatabaseIntegrationTest.test_background_index_releases_connection_and_fences_stale_results
+          export PGPASSWORD="$DB_PASSWORD"
+          for name in noteflow_note_concurrency_test noteflow_attachment_recovery_test; do
+            createdb -h "$DB_HOST" -U "$DB_USER" "$name"
+          done
+          export NOTEFLOW_NOTE_CONCURRENCY_DB_URL="postgresql+asyncpg://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/noteflow_note_concurrency_test"
+          export NOTEFLOW_ATTACHMENT_TEST_DB_URL="postgresql+asyncpg://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/noteflow_attachment_recovery_test"
+          python -m unittest server.tests.test_note_write_concurrency server.tests.test_attachment_recovery \
+            server.tests.test_note_index_revision server.tests.test_architecture_db server.tests.test_bm25_cache \
+            server.tests.test_database_integration.DatabaseIntegrationTest.test_background_index_releases_connection_and_fences_stale_results
+          python scripts/export_current_baseline.py --openapi-only --check

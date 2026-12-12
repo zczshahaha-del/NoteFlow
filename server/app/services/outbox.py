@@ -60,7 +60,7 @@ async def dispatch_outbox(session: AsyncSession, item: IntegrationOutbox) -> Non
         from app.models.db import MemorySource
         source = await session.get(MemorySource, item.aggregate_id)
         if source and source.user_id == item.user_id and source.status == "deleted":
-            await configured_engine(source.engine).delete_source(item.user_id, source.id)
+            await configured_engine(source.engine).delete_source(item.user_id, source.engine_document_id or source.id)
         return
     if item.topic == "memory.sync.requested":
         if not item.user_id:
@@ -126,13 +126,11 @@ async def dispatch_outbox(session: AsyncSession, item: IntegrationOutbox) -> Non
         )
         return
     if item.topic == "index.note.requested":
-        note = await session.scalar(select(Note).where(Note.id == item.aggregate_id, Note.deleted_at.is_(None)))
-        if note is None:
-            return
-        from app.services.markdown_index import create_index_job
-        await create_index_job(session, note)
-        from app.rag.pipeline.indexer import create_rag_index_job
-
-        await create_rag_index_job(session, note)
+        from app.services.note_indexing import ensure_index_jobs
+        note = await session.scalar(select(Note).where(
+            Note.id == item.aggregate_id, Note.user_id == item.user_id, Note.deleted_at.is_(None)
+        ).with_for_update())
+        if note:
+            await ensure_index_jobs(session, note)
         return
     raise ValueError(f"unsupported outbox topic: {item.topic}")

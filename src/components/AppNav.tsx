@@ -17,7 +17,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { syncKnowledgeBeforeBackup } from "../store";
+import { loadTrash, syncKnowledgeBeforeBackup } from "../store";
 import { exportKnowledgeBackup, importKnowledgeBackup } from "../services/knowledgeBackup";
 import { backupAsTree, parseKnowledgeBackup } from "../utils/knowledgeBackup";
 import type { KnowledgeBackup } from "../utils/knowledgeBackup";
@@ -123,6 +123,19 @@ export default function AccountMenu({
   const avatar = accountPrimary !== "我的账号" && /\p{L}/u.test(avatarText) ? avatarText : <UserRound size={17} strokeWidth={1.6} aria-hidden="true" />;
   const settingsScrollRef = useRef<HTMLDivElement>(null);
   const { reloadWorkspace, deletedNotes, restoreDeletedNote } = useWorkspaceSlice();
+  const [trashCursor, setTrashCursor] = useState<string>();
+  const [trashError, setTrashError] = useState("");
+  const [loadingTrash, setLoadingTrash] = useState(false);
+  async function refreshTrash(cursor?: string) {
+    setTrashError("");
+    setLoadingTrash(true);
+    try { setTrashCursor(await loadTrash(cursor)); }
+    catch { setTrashError("回收站加载失败，请重试"); }
+    finally { setLoadingTrash(false); }
+  }
+  useEffect(() => {
+    if (settingsOpen && settingsPage === "trash") void refreshTrash();
+  }, [settingsOpen, settingsPage, userEmail]);
   const isDark = themeMode === "dark";
 
   useEffect(() => {
@@ -452,13 +465,17 @@ export default function AccountMenu({
                 </>}
 
                 {settingsPage === "trash" && <div className="nf-settings-detail">
-                  {deletedNotes.length === 0 ? <div className="nf-empty"><Trash size={24} strokeWidth={1.6} /><span>回收站是空的</span></div> : <>
+                  {trashError && <button className="nf-button" onClick={() => void refreshTrash()}>{trashError}</button>}
+                  {loadingTrash && <p>正在读取回收站…</p>}
+                  {deletedNotes.length === 0 && !loadingTrash && !trashError ? <div className="nf-empty"><Trash size={24} strokeWidth={1.6} /><span>回收站是空的</span></div> : <>
                     <p className="nf-notice">{deletedNotes.length} 篇已删除笔记</p>
                     {deletedNotes.map((note) => <div key={note.id} className="nf-record nf-trash-record">
                       <FileText size={17} strokeWidth={1.6} /><div className="nf-record-main"><p className="nf-record-title">{note.title}</p><p className="nf-record-meta">已移至回收站</p></div>
                       <button type="button" className="nf-button" aria-label={"恢复 " + note.title} onClick={() => restoreDeletedNote(note.id)}><RotateCcw size={14} strokeWidth={1.6} className="inline mr-1" />恢复</button>
                     </div>)}
                   </>}
+                  {trashCursor && !trashError && <button className="nf-button" disabled={loadingTrash}
+                    onClick={() => void refreshTrash(trashCursor)}>加载更多</button>}
                 </div>}
 
               </section>

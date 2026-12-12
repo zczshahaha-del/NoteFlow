@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from app.deps import CurrentUser
-from app.routers import agent
+from app.services import agent_turn as agent
 from app.schemas.agent import AgentChatPageState, AgentChatPayload
 from app.services.turn_planner import (
     ChatMode,

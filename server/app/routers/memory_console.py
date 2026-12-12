@@ -10,7 +10,7 @@ from app.deps import redis_rate_limit
 from app.config import cfg
 from app.memory.control import control, effective_mission, lock_owner, save_control, uses_engine
 from app.providers.memory_registry import configured_engine
-from app.memory.gateway import MemoryGateway, public_record
+from app.memory.gateway import MemoryGateway
 from app.memory.portability import (
     copied_source_memories, is_hindsight_copy, portable_memory_graph, portable_source_document,
 )
@@ -42,7 +42,7 @@ async def overview(user: CurrentUser = Depends(console_user)):
         settings, state = await control(session, user.id)
         jobs = (await session.scalars(select(IntegrationOutbox).where(
             IntegrationOutbox.user_id == user.id,
-            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete"])
+            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete", "memory.attempt.cleanup", "memory.rules.apply"])
         ).order_by(IntegrationOutbox.created_at.desc()).limit(30))).all()
         sources = {s.id: s.status for s in (await session.scalars(select(MemorySource).where(
             MemorySource.user_id == user.id, MemorySource.id.in_([j.aggregate_id for j in jobs])))).all()}
@@ -63,11 +63,18 @@ async def retry(job_id: str, user: CurrentUser = Depends(console_user)):
         # Worker owns the outbox row before taking the owner lock; keep the same order.
         item = await session.scalar(select(IntegrationOutbox).where(IntegrationOutbox.id == job_id,
             IntegrationOutbox.user_id == user.id).with_for_update())
-        if item is None or item.topic not in {"memory.retain.requested", "memory.source.delete"}:
+        if item is None or item.topic not in {"memory.retain.requested", "memory.source.delete", "memory.attempt.cleanup", "memory.rules.apply"}:
             raise HTTPException(404, "处理记录不存在。")
         await lock_owner(session, user.id)
         settings, state = await control(session, user.id)
-        source = await session.get(MemorySource, item.aggregate_id)
+        from app.models.db import MemoryWriteAttempt
+        model = MemoryWriteAttempt if item.topic == "memory.attempt.cleanup" else MemorySource
+        if item.topic == "memory.rules.apply":
+            if not await uses_engine(user.id) or item.aggregate_id != user.id:
+                raise HTTPException(409, "引擎已切换，不再应用旧规则。")
+            source = settings
+        else:
+            source = await session.get(model, item.aggregate_id)
         if item.status != "dead" or source is None or source.user_id != user.id:
             raise HTTPException(409, "该任务无需重试。")
         if item.topic == "memory.retain.requested" and (not settings.memory_enabled or source.status != "queued"
@@ -94,10 +101,17 @@ async def rules(payload: RuleInput, user: CurrentUser = Depends(console_user)):
         if version != payload.expectedVersion:
             raise HTTPException(409, "规则已更新，请刷新后重试。")
         if await uses_engine(user.id):
-            await configured_engine().ensure_bank(user.id, mission)
+            from app.repositories.outbox import OutboxRepository
+            await OutboxRepository(session).enqueue(
+                topic="memory.rules.apply", aggregate_type="settings", aggregate_id=user.id,
+                idempotency_key=f"rules:{user.id}:{version + 1}", user_id=user.id,
+                payload={"engine": cfg.MEMORY_ENGINE},
+            )
         history = ([{"version": version, "mission": effective_mission(state)}] + state.get("ruleHistory", []))[:10]
         save_control(settings, {**state, "mission": mission, "ruleVersion": version + 1, "ruleHistory": history})
         await session.commit()
+    from app.workers.outbox_worker import notify_outbox_worker
+    notify_outbox_worker()
     return {"version": version + 1}
 
 
@@ -170,8 +184,14 @@ async def source(source_id: str, user: CurrentUser = Depends(console_user)):
                 lines.append("你：" + meta["evidence"])
             document = {"id": source.id, "content": "\n".join(lines)}
         elif managed:
-            remote = await configured_engine().document(user.id, source.id)
-            document = {"id": remote.id, "content": remote.content} if remote else None
+            key = source.engine_document_id or source.id
+            await session.close()
+            remote = await configured_engine(source.engine).document(user.id, key)
+            current = await session.get(MemorySource, source.id)
+            if (not current or current.user_id != user.id or current.status != "stored"
+                    or (current.engine_document_id or current.id) != key):
+                raise HTTPException(404, "来源不存在。")
+            document = {"id": source.id, "content": remote.content} if remote else None
         return {"id": source.id, "status": source.status, "ruleVersion": source.rule_version,
                 "createdAt": source.created_at.isoformat(),
                 "document": document}

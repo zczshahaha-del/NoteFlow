@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import load_only
 
+from app.services.note_indexing import profile
 from app.models.db import Note, NoteCategory, NoteEmbedding, NoteSection, NoteVersion
 from app.repositories.base import Repository, require_user_id
 
@@ -57,7 +58,8 @@ class NoteRepository(Repository):
             statement = statement.with_for_update(key_share=True).execution_options(populate_existing=True)
         return await self.session.scalar(statement)
 
-    async def list(self, user_id: str, *, include_deleted: bool = False, include_content: bool = True) -> list[Note]:
+    async def list(self, user_id: str, *, include_deleted: bool = False, include_content: bool = True,
+                   scope=None, after=None, limit=None) -> list[Note]:
         user_id = require_user_id(user_id)
         stmt = select(Note).where(Note.user_id == user_id)
         if not include_content:
@@ -66,11 +68,17 @@ class NoteRepository(Repository):
                 Note.index_status, Note.created_at, Note.updated_at, Note.deleted_at,
                 raiseload=True,
             ))
-        if not include_deleted:
-            stmt = stmt.where(Note.deleted_at.is_(None))
-        result = await self.session.execute(
-            stmt.order_by(Note.is_pinned.desc(), Note.updated_at.desc())
-        )
+        from sqlalchemy import tuple_
+        if scope == "trash":
+            stmt = stmt.where(Note.deleted_at.is_not(None))
+            keys = (Note.deleted_at, Note.id)
+        else:
+            if scope == "active" or not include_deleted:
+                stmt = stmt.where(Note.deleted_at.is_(None))
+            keys = (Note.is_pinned, Note.updated_at, Note.id)
+        if after:
+            stmt = stmt.where(tuple_(*keys) < tuple(after))
+        result = await self.session.execute(stmt.order_by(*(key.desc() for key in keys)).limit(limit))
         return list(result.scalars().all())
 
     async def get_category(
@@ -91,7 +99,7 @@ class NoteRepository(Repository):
         stmt = select(NoteCategory).where(NoteCategory.user_id == user_id)
         if not include_deleted:
             stmt = stmt.where(NoteCategory.deleted_at.is_(None))
-        result = await self.session.execute(stmt.order_by(NoteCategory.sort_order, NoteCategory.created_at))
+        result = await self.session.execute(stmt.order_by(NoteCategory.sort_order, NoteCategory.created_at, NoteCategory.id))
         return list(result.scalars().all())
 
     async def descendant_category_ids(self, user_id: str, category_id: str) -> set[str]:
@@ -130,13 +138,15 @@ class NoteRepository(Repository):
         await self.session.execute(
             update(Note)
             .where(Note.user_id == user_id, Note.category_id.in_(category_ids), Note.deleted_at.is_(None))
-            .values(deleted_at=deleted_at)
+            .values(deleted_at=deleted_at, search_revision=Note.search_revision + 1)
         )
 
     async def list_sections(self, user_id: str, note_id: str) -> list[NoteSection]:
         user_id = require_user_id(user_id)
         result = await self.session.execute(
-            select(NoteSection)
+            select(NoteSection).join(Note, Note.id == NoteSection.note_id).where(
+                Note.user_id == user_id, Note.deleted_at.is_(None),
+                Note.section_revision == Note.search_revision, Note.section_profile == profile(False))
             .where(NoteSection.user_id == user_id, NoteSection.note_id == note_id)
             .order_by(NoteSection.sort_order)
         )
@@ -145,7 +155,9 @@ class NoteRepository(Repository):
     async def get_section(self, user_id: str, note_id: str, section_id: str) -> NoteSection | None:
         user_id = require_user_id(user_id)
         return await self.session.scalar(
-            select(NoteSection).where(
+            select(NoteSection).join(Note, Note.id == NoteSection.note_id).where(
+                Note.user_id == user_id, Note.deleted_at.is_(None),
+                Note.section_revision == Note.search_revision, Note.section_profile == profile(False)).where(
                 NoteSection.id == section_id,
                 NoteSection.note_id == note_id,
                 NoteSection.user_id == user_id,

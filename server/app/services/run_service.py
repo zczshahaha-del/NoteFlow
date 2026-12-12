@@ -12,7 +12,7 @@ class RunService:
         async with AsyncSessionLocal() as session:
             repository = RunRepository(session)
             run = await repository.get_run(user_id, run_id, for_update=True)
-            if run is None:
+            if run is None or run.status not in ("running", "cancelled"):
                 return False
             if run.status == "running":
                 run.status = "cancelled"

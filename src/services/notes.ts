@@ -1,4 +1,5 @@
 import { apiFetch, readApiError, readApiJson } from "./api";
+import { listCategories, type NoteCategoryRecord } from "./categories";
 import type { ChatSource } from "../types";
 
 export interface NoteRecord {
@@ -101,11 +102,53 @@ export interface NoteUpdatePayload {
 
 export class NoteVersionConflictError extends Error {}
 
-export async function listNotes(includeDeleted = false): Promise<NoteListRecord[]> {
-  const response = await apiFetch(`/api/notes?${includeDeleted ? "includeDeleted=true&" : ""}includeContent=false`);
+interface NotePage {
+  notes: NoteListRecord[];
+  nextCursor?: string | null;
+  snapshotVersion?: string;
+}
+
+export async function notePage(scope: "active" | "trash", cursor?: string): Promise<NotePage> {
+  const url = new URLSearchParams({ scope, limit: "200", includeContent: "false" });
+  if (cursor) url.set("cursor", cursor);
+  const response = await apiFetch(`/api/notes?${url}`);
+  if (response.status === 409) throw new NoteVersionConflictError("目录已变化，请重新加载");
   if (!response.ok) throw new Error(await readApiError(response));
-  const data = await readApiJson<{ notes: NoteListRecord[] }>(response);
-  return data.notes;
+  return readApiJson<NotePage>(response);
+}
+
+async function verifySnapshot(categories: NoteCategoryRecord[], notes: NoteListRecord[], version?: string) {
+  if (!version || !globalThis.crypto?.subtle) return;
+  const bytes = new TextEncoder().encode(JSON.stringify([categories, notes]));
+  const hash = await crypto.subtle.digest("SHA-256", bytes);
+  const hex = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
+  if (hex !== version) throw new NoteVersionConflictError("目录已变化，请重新加载");
+}
+
+export async function loadCatalog(current: () => boolean) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const categories = await listCategories();
+      const records = new Map<string, NoteListRecord>();
+      let cursor: string | undefined;
+      let version: string | undefined;
+      do {
+        if (!current()) throw new Error("工作区已切换");
+        const page = await notePage("active", cursor);
+        if (cursor && (page.nextCursor === cursor || version !== page.snapshotVersion)) {
+          throw new NoteVersionConflictError("目录已变化，请重新加载");
+        }
+        version = page.snapshotVersion;
+        for (const note of page.notes) records.set(note.id, note);
+        cursor = page.nextCursor || undefined;
+      } while (cursor);
+      const notes = Array.from(records.values());
+      await verifySnapshot(categories, notes, version);
+      return { categories, notes: notes.filter(note => !note.deletedAt) };
+    } catch (error) {
+      if (!current() || attempt || !(error instanceof NoteVersionConflictError)) throw error;
+    }
+  }
 }
 
 export async function searchNotes(

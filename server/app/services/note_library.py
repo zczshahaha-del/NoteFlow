@@ -8,6 +8,7 @@ from typing import Optional
 from sqlalchemy import and_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.note_indexing import profile
 from app.models.db import Note, NoteCategory, NoteChunk, NoteEmbedding, NoteSection
 from app.services.embeddings import embed_texts, embedding_enabled
 from app.services.markdown_index import parse_markdown_sections, split_section_chunks
@@ -655,7 +656,8 @@ async def _heading_search_sources(
                 ({section_score})::float AS raw_score
             FROM note_sections s
             JOIN notes n ON n.id = s.note_id
-            WHERE s.user_id = :user_id
+            WHERE s.user_id = :user_id AND n.user_id = :user_id
+              AND n.section_revision = n.search_revision AND n.section_profile = :profile
               AND n.deleted_at IS NULL
               {section_filter}
               AND {section_match}
@@ -683,7 +685,7 @@ async def _heading_search_sources(
             ORDER BY raw_score DESC
             LIMIT :limit
         """
-    params = {"user_id": user_id, "limit": limit, **_sql_term_params(terms)}
+    params = {"user_id": user_id, "profile": profile(False), "limit": limit, **_sql_term_params(terms)}
     if note_id:
         params["note_id"] = note_id
     result = await session.execute(text(sql), params)
@@ -744,7 +746,8 @@ async def _content_search_sources(
             FROM note_chunks c
             JOIN notes n ON n.id = c.note_id
             LEFT JOIN note_sections s ON s.id = c.section_id
-            WHERE c.user_id = :user_id
+            WHERE c.user_id = :user_id AND n.user_id = :user_id
+              AND n.section_revision = n.search_revision AND n.section_profile = :profile
               AND n.deleted_at IS NULL
               {chunk_filter}
               AND {chunk_match}
@@ -789,7 +792,7 @@ async def _content_search_sources(
             ORDER BY raw_score DESC
             LIMIT :limit
         """
-    params = {"user_id": user_id, "limit": limit, **_sql_term_params(terms)}
+    params = {"user_id": user_id, "profile": profile(False), "limit": limit, **_sql_term_params(terms)}
     if note_id:
         params["note_id"] = note_id
     result = await session.execute(text(sql), params)
@@ -827,13 +830,15 @@ async def _vector_search_sources(
         JOIN note_chunks c ON c.id = e.chunk_id
         LEFT JOIN note_sections s ON s.id = e.section_id
         JOIN notes n ON n.id = e.note_id
-        WHERE e.user_id = :user_id
+        WHERE e.user_id = :user_id AND n.user_id = :user_id
+              AND n.section_revision = n.search_revision AND n.section_profile = :profile
           AND e.status = 'indexed'
           AND e.embedding IS NOT NULL
           AND n.deleted_at IS NULL
     """
     params: dict = {
         "user_id": user_id,
+        "profile": profile(False),
         "query_vector": vector_literal(query_vector),
         "limit": limit,
     }
@@ -1030,7 +1035,9 @@ def source_to_dict(source: LibrarySource) -> dict:
 
 async def read_note_outline(session: AsyncSession, user_id: str, note_id: str) -> list[NoteSection]:
     result = await session.execute(
-        select(NoteSection)
+        select(NoteSection).join(Note, Note.id == NoteSection.note_id).where(
+                Note.user_id == user_id, Note.deleted_at.is_(None),
+                Note.section_revision == Note.search_revision, Note.section_profile == profile(False))
         .where(NoteSection.user_id == user_id, NoteSection.note_id == note_id)
         .order_by(NoteSection.sort_order)
     )
@@ -1047,7 +1054,9 @@ async def read_note_sections(
     if section_ids:
         conditions.append(NoteSection.id.in_(section_ids))
     result = await session.execute(
-        select(NoteSection).where(and_(*conditions)).order_by(NoteSection.sort_order)
+        select(NoteSection).join(Note, Note.id == NoteSection.note_id).where(
+                Note.user_id == user_id, Note.deleted_at.is_(None),
+                Note.section_revision == Note.search_revision, Note.section_profile == profile(False)).where(and_(*conditions)).order_by(NoteSection.sort_order)
     )
     return result.scalars().all()
 

@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, text, Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 from app.services.pgvector import Vector
@@ -61,9 +61,30 @@ class UserSettings(Base):
     user: Mapped["User"] = relationship(back_populates="settings")
 
 
+class MemoryWriteAttempt(Base):
+    __tablename__ = "memory_write_attempts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"))
+    outbox_id: Mapped[str] = mapped_column(String(64))
+    locked_by: Mapped[str] = mapped_column(String(160))
+    locked_at: Mapped[datetime] = mapped_column(DateTime)
+    engine: Mapped[str] = mapped_column(String(32))
+    source_ids: Mapped[list] = mapped_column(JSON)
+    expected_versions: Mapped[dict] = mapped_column(JSON)
+    external_ids: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (Index("uq_memory_active_owner", "user_id", unique=True,
+                            postgresql_where=text("status IN ('prepared','executing')"),
+                            sqlite_where=text("status IN ('prepared','executing')")),)
+
+
 class MemorySource(Base):
     """Source lifecycle, evidence and resolved dialogue claims. Legacy sources use engine facts."""
     __tablename__ = "memory_sources"
+    engine_document_id: Mapped[Optional[str]] = mapped_column(String(64))
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"), index=True)
@@ -157,6 +178,10 @@ class NoteCategory(Base):
 
 class Note(Base):
     __tablename__ = "notes"
+    search_revision: Mapped[int] = mapped_column(BigInteger, default=1, server_default="1")
+    section_revision: Mapped[Optional[int]] = mapped_column(BigInteger)
+    section_profile: Mapped[Optional[str]] = mapped_column(String(64))
+
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column("user_id", String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -260,6 +285,9 @@ class NoteEmbedding(Base):
 
 class NoteIndexJob(Base):
     __tablename__ = "note_index_jobs"
+    target_revision: Mapped[Optional[int]] = mapped_column(BigInteger)
+    target_profile: Mapped[Optional[str]] = mapped_column(String(64))
+
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     note_id: Mapped[str] = mapped_column("note_id", String(64), ForeignKey("notes.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -289,6 +317,9 @@ class RagIndexState(Base):
     """Atomic pointer to the only source version visible to RAG v2."""
 
     __tablename__ = "rag_v2_index_states"
+    published_revision: Mapped[Optional[int]] = mapped_column(BigInteger)
+    published_profile: Mapped[Optional[str]] = mapped_column(String(64))
+
 
     note_id: Mapped[str] = mapped_column("note_id", String(64), ForeignKey("notes.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[str] = mapped_column("user_id", String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -336,6 +367,8 @@ class RagNode(Base):
 
 class RagEmbedding(Base):
     __tablename__ = "rag_v2_embeddings"
+    input_hash: Mapped[Optional[str]] = mapped_column(String(64))
+
     __table_args__ = (
         UniqueConstraint("node_id", "provider", "embedding_model", "embedding_dim", name="uq_rag_v2_embedding_version"),
         Index("ix_rag_v2_embeddings_vector_ready", "user_id", "status"),
@@ -757,3 +790,9 @@ class RagEvalRun(Base):
     trace_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+ACTIVE_TARGET = text("status IN ('pending','running') AND target_revision IS NOT NULL AND target_profile IS NOT NULL")
+TARGET_KEYS = (NoteIndexJob.user_id, NoteIndexJob.note_id, text("(coalesce(graph_version, 'markdown-v1'))"),
+               NoteIndexJob.target_revision, NoteIndexJob.target_profile)
+Index("uq_note_index_jobs_active_revision", *TARGET_KEYS, unique=True,
+      postgresql_where=ACTIVE_TARGET, sqlite_where=ACTIVE_TARGET)

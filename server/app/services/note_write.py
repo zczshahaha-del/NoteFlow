@@ -113,7 +113,7 @@ async def apply_note_changes(session: AsyncSession, user_id: str, note_id: str, 
         note.is_favorite = changes.favorite
     if changes.index_status is not None and not content_changed:
         note.index_status = changes.index_status
-    if content_changed:
+    if content_changed or changes.title is not None or changes.tags is not None:
         await index_note_now(session, note)
 
     await session.flush()

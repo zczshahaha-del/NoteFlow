@@ -184,8 +184,8 @@ async def migrate_knowledge_base(user: CurrentUser = Depends(get_current_user)):
                     content = file_contents.get(legacy_id)
                     if not isinstance(content, str):
                         content = raw_node.get("content") if isinstance(raw_node.get("content"), str) else ""
-                    session.add(
-                        Note(
+                    from app.services.note_indexing import register_note_change
+                    note = Note(
                             id=note_id,
                             user_id=user.id,
                             title=_clean_title(name),
@@ -196,7 +196,8 @@ async def migrate_knowledge_base(user: CurrentUser = Depends(get_current_user)):
                             is_favorite=False,
                             index_status="pending",
                         )
-                    )
+                    session.add(note)
+                    await register_note_change(session, note)
                     notes_created += 1
 
         await migrate_nodes(tree_data)

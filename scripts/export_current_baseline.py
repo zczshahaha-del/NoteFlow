@@ -272,6 +272,15 @@ def main() -> None:
     from app.main import app
     from app.models.db import Base
 
+    if "--openapi-only" in sys.argv:
+        data = json.dumps(app.openapi(), ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+        target = OUTPUT_ROOT / "openapi.json"
+        if "--check" in sys.argv:
+            if target.read_text(encoding="utf-8") != data:
+                raise SystemExit("OpenAPI changed. Review and refresh docs/current-baseline/openapi.json")
+        else:
+            target.write_text(data, encoding="utf-8")
+        return
     _write_api(app.openapi())
     _write_database_model(Base.metadata)
     _write_sse()

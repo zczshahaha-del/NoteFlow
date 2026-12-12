@@ -54,7 +54,7 @@ try {
   localStorage.setItem('noteflow:two:note-draft:a', '{malformed');
   assert.equal(loadLocalSnapshot('two').fileContents.a, '旧内容', 'Corrupt journal falls back to baseline');
   const store = readFileSync(new URL('../src/store/index.tsx', import.meta.url), 'utf8');
-  const action = store.slice(store.indexOf('  updateFileContent: (id, content) =>'), store.indexOf('  sendMessage: async'));
+  const action = readFileSync(new URL('../src/store/noteSync.ts', import.meta.url), 'utf8').split('updateFileContent: (id, content) =>')[1].split('addNode: (parentId, node) =>')[0];
   assert(action.includes('saveLocalNoteContent(userId, id, content,'));
   assert(!action.includes('persistLocalCurrentState()'));
   const provider = store.slice(store.indexOf('export function AppProvider('));

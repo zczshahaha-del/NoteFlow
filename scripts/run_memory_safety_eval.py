@@ -47,7 +47,7 @@ def _evaluate_extract(case: dict) -> dict:
 def _evaluate_manage(case: dict, live_planner: bool = False) -> dict:
     import asyncio
     from app.services.turn_planner import plan_from_llm_payload, validate_turn_plan, plan_turn_smart, PrimaryIntent
-    from app.routers.agent import _context_plan_from_turn_plan
+    from app.services.agent_turn import _context_plan_from_turn_plan
     if live_planner:
         turn = asyncio.run(plan_turn_smart(question=case["input"], mode="chat"))
     else:

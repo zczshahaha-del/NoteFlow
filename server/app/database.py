@@ -7,6 +7,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy import text
+from sqlalchemy.pool import AsyncAdaptedQueuePool
 import redis.asyncio as aioredis
 
 from app.config import cfg
@@ -14,10 +15,26 @@ from app.migrations import upgrade_database
 
 logger = logging.getLogger(__name__)
 
+
+class TimedPool(AsyncAdaptedQueuePool):
+    def connect(self):
+        from app.services.observability import record_metric
+        started = time.perf_counter()
+        status = "failed"
+        try:
+            connection = super().connect()
+            status = "success"
+            return connection
+        finally:
+            record_metric("database", "acquire", status=status, duration_ms=(time.perf_counter() - started) * 1000)
+
+
 engine = create_async_engine(
     cfg.DATABASE_URL,
-    pool_size=10,
-    max_overflow=90,
+    poolclass=TimedPool,
+    pool_size=cfg.DB_POOL_SIZE,
+    max_overflow=cfg.DB_MAX_OVERFLOW,
+    pool_timeout=cfg.DB_POOL_TIMEOUT,
     pool_recycle=3600,
     echo=False,
 )

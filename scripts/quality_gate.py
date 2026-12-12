@@ -69,7 +69,17 @@ BACKEND_COMMANDS = [
     GateCommand("backend-memory", "memory-stage4", [sys.executable, "check_memory_stage4.py"], cwd=SERVER_ROOT),
 ]
 
+POSTGRES_CONTRACTS = GateCommand(
+    "database", "revision-outbox-settings",
+    [sys.executable, "-m", "unittest", "tests.test_note_index_revision",
+     "tests.test_architecture_db", "tests.test_bm25_cache", "tests.test_backup_integrity"],
+    cwd=SERVER_ROOT, env={"NOTEFLOW_RUN_DB_TESTS": "1"},
+)
+
 DATABASE_AND_EVAL_COMMANDS = [
+    POSTGRES_CONTRACTS,
+    GateCommand("contract", "openapi", [sys.executable, "scripts/export_current_baseline.py",
+                                       "--openapi-only", "--check"]),
     GateCommand(
         "database",
         "postgres-pgvector-integration",

@@ -101,7 +101,7 @@ async def stage_hindsight_memories(
     pending = await session.scalar(
         select(IntegrationOutbox.id).where(
             IntegrationOutbox.user_id == user_id,
-            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete"]),
+            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete", "memory.rules.apply", "memory.attempt.cleanup"]),
             IntegrationOutbox.status.in_(["pending", "processing", "memory_pending", "memory_processing", "dead"]),
         ).limit(1)
     )
@@ -120,6 +120,9 @@ async def stage_hindsight_memories(
     portable_ids: dict[str, str] = {}
     seen_sources: set[str] = set()
     ignored = 0
+    from app.memory.documents import Documents
+    engine = Documents(engine)
+    engine.bind(sources)
     for fact in (await engine.list(user_id) if sources else []):
         source = sources.get(fact.source_id)
         if source is None or fact.derived:
@@ -155,7 +158,7 @@ async def stage_hindsight_memories(
     source_ids = sorted({item.source_ref for item in records.values()})
     documents = {}
     for source_id in source_ids:
-        document = await engine.document(user_id, source_id)
+        document = await engine.document(user_id, engine.ids.get(source_id, source_id))
         if document and classify_memory_content(document.content).allowed:
             documents[source_id] = document.content
     edges_by_source: dict[str, list[dict[str, str]]] = {source_id: [] for source_id in source_ids}

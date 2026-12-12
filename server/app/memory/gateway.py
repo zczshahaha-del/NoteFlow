@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from app.database import AsyncSessionLocal
 from app.memory.control import control, effective_mission, uses_engine, lock_owner, save_control
+from app.memory.documents import Documents
 from app.memory.engine import MemoryChanges, MemoryEngine, MemoryFact, MemoryRecord
 from app.providers.memory_registry import configured_engine
 from app.memory.legacy_review import outstanding_reviews, reconcile_legacy
@@ -47,7 +48,7 @@ def public_record(memory):
 
 class MemoryGateway:
     def __init__(self, engine: MemoryEngine | None = None):
-        self.engine = engine if engine is not None else configured_engine()
+        self.engine = Documents(engine if engine is not None else configured_engine())
 
     async def preview(self, user_id, *, mission, text):
         if not classify_memory_content(text).allowed:
@@ -82,8 +83,10 @@ class MemoryGateway:
             await asyncio.sleep(0.3)
 
     async def sources(self, session, user_id):
-        return {s.id: s for s in (await session.scalars(select(MemorySource).where(
+        sources = {s.id: s for s in (await session.scalars(select(MemorySource).where(
             MemorySource.user_id == user_id, MemorySource.status == "stored").execution_options(populate_existing=True))).all()}
+        self.engine.bind(sources)
+        return sources
 
     async def read(self, user_id, *, query=None, memory_types=(), scopes=(), canonical_keys=(), layers=(),
                    limit=50, include_archived=True, historical=False, direct_read=False, include_scoped_types=()):
@@ -97,6 +100,7 @@ class MemoryGateway:
                 return []
             # An index hit only nominates a source. Read governed facts from a
             # fresh SQL snapshot after the external calls (including concurrent deletion).
+            await session.close()
             has_legacy = any("claim" not in (s.metadata_json or {}) for s in sources.values())
             if query is not None:
                 hits = await self.engine.recall(user_id, query)
@@ -268,6 +272,9 @@ class MemoryGateway:
             source.status = "skipped"
             item.payload = {}
             return
+        await self.retain_source(item, source, state, await self.sources(session, item.user_id))
+
+    async def retain_source(self, item, source, state, published):
         mission = effective_mission(state)
         await self.engine.ensure_bank(item.user_id, mission)
         # Retry of a noncommitted source can replace only its own document.
@@ -277,7 +284,6 @@ class MemoryGateway:
                                  metadata={"source": "user_message", "rule_version": source.rule_version})
         rows = [fact for fact in await self.engine.list(item.user_id, source_id=source.id)
                 if fact.source_id == source.id and not fact.derived and fact.status != "unavailable"]
-        published = await self.sources(session, item.user_id)
         previous = await self.engine.list(item.user_id, status="active") if published else []
         normalize = lambda text: "".join(text.split()).casefold()
         known = {normalize(fact.content) for fact in previous if fact.source_id in published and not fact.derived}
@@ -308,8 +314,8 @@ class MemoryGateway:
             raise ValueError("请选择要修改的内容或状态。")
         async with AsyncSessionLocal() as session:
             await lock_owner(session, user_id)
-            row = await self.engine.get(user_id, memory_id)
             sources = await self.sources(session, user_id)
+            row = await self.engine.get(user_id, memory_id)
             source = sources.get(row.source_id)
             if source is None:
                 raise LookupError("memory not found")
@@ -345,8 +351,8 @@ class MemoryGateway:
             return record(row, source, provider=self.engine.name)
 
     async def _deletion_group(self, session, user_id, memory_id):
-        row = await self.engine.get(user_id, memory_id)
         sources = await self.sources(session, user_id)
+        row = await self.engine.get(user_id, memory_id)
         chosen = sources.get(row.source_id)
         if chosen is None or row.id in (chosen.metadata_json or {}).get("hiddenIds", []):
             raise LookupError("memory not found")

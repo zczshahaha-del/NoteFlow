@@ -334,8 +334,23 @@ async def list_notes(
     includeDeleted: bool = Query(False),
     user: CurrentUser = Depends(get_current_user),
     includeContent: bool = True,
+    scope: Literal["active", "trash"] | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
 ):
     async with AsyncSessionLocal() as session:
+        if scope is not None or limit is not None or cursor is not None:
+            from app.services.note_pages import page, SnapshotChanged
+            if (limit is not None and not 1 <= limit <= 500) or includeDeleted:
+                raise HTTPException(400, "invalid page options")
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            try:
+                return await page(NoteRepository(session), user.id, scope or "active", limit or 200,
+                                  cursor, includeContent, _note_out, _category_out)
+            except ValueError:
+                raise HTTPException(400, "invalid cursor")
+            except SnapshotChanged:
+                raise HTTPException(409, "directory changed")
         notes = await NoteRepository(session).list(user.id, include_deleted=includeDeleted, include_content=includeContent)
         return {"notes": [_note_out(note, include_content=includeContent) for note in notes]}
 
@@ -577,6 +592,7 @@ async def delete_note(
     async with AsyncSessionLocal() as session:
         note = await _get_note(session, user.id, note_id, for_update=True)
         note.deleted_at = _now()
+        await index_note_now(session, note)
         await session.commit()
         return {"ok": True}
 
@@ -588,7 +604,9 @@ async def restore_note(
 ):
     async with AsyncSessionLocal() as session:
         note = await _get_note(session, user.id, note_id, include_deleted=True, for_update=True)
-        note.deleted_at = None
+        if note.deleted_at is not None:
+            note.deleted_at = None
+            await index_note_now(session, note)
         return {"note": await _commit_note(session, note)}
 
 

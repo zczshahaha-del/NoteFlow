@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import socket
@@ -22,20 +23,32 @@ from app.workers.outbox_worker import start_outbox_worker, stop_outbox_worker
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 cfg.validate_security()
+# bm25s creates a multiprocessing progress lock even with show_progress=False.
+# Its no-progress backend needs no named semaphores in the API process.
+os.environ.setdefault("DISABLE_TQDM", "1")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from app.rag.pipeline import bm25_cache
+    bm25_cache.start()
     await init_db()
     await init_redis()
     await start_index_worker()
     await start_draft_worker()
     await start_outbox_worker()
     logger.info("NoteFlow API started")
-    yield
-    await stop_outbox_worker()
-    await stop_draft_worker()
-    await stop_index_worker()
+    from app.services.observability import report_runtime_metrics
+    reporter = asyncio.create_task(report_runtime_metrics(), name="runtime-metrics")
+    try:
+        yield
+    finally:
+        reporter.cancel()
+        await asyncio.gather(reporter, return_exceptions=True)
+        await stop_outbox_worker()
+        await stop_draft_worker()
+        await stop_index_worker()
+        await bm25_cache.shutdown()
 
 
 app = FastAPI(

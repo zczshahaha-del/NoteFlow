@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from app.routers import agent
+from app.services import agent_turn as agent
 from app.routers import ai
 from app.services.runtime_errors import public_error_message
 

@@ -4,13 +4,15 @@ import asyncio
 import math
 import re
 import time
-from collections import OrderedDict
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy import select, text
 
+from app.rag.pipeline import bm25_cache
 from app.config import cfg
+from app.services.note_indexing import profile
 from app.database import AsyncSessionLocal
 from app.models.db import Note, RagIndexState, RagNode
 from app.services.embeddings import embed_texts, embedding_enabled
@@ -29,6 +31,7 @@ class RetrievalCandidate:
     content: str
     content_hash: str
     source_version: str
+    revision: int | None = None
     start_line: int | None = None
     end_line: int | None = None
     score: float = 0.0
@@ -91,15 +94,45 @@ def tokenize(value: str) -> list[str]:
     return list(dict.fromkeys([*latin, *cjk]))
 
 
-async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[RetrievalCandidate]:
+def published():
+    return (RagIndexState.published_revision == Note.search_revision,
+            RagIndexState.published_profile == profile(True))
+
+
+async def current_candidates(user_id, candidates):
+    if not candidates:
+        return []
+    stmt = (select(Note.id, Note.search_revision, RagIndexState.source_version)
+            .join(RagIndexState, RagIndexState.note_id == Note.id)
+            .where(Note.id.in_({c.note_id for c in candidates}), Note.user_id == user_id,
+                   Note.deleted_at.is_(None), RagIndexState.user_id == user_id,
+                   RagIndexState.status == "indexed", *published()))
     async with AsyncSessionLocal() as session:
+        current = set((await session.execute(stmt)).all())
+    return [c for c in candidates if (c.note_id, c.revision, c.source_version) in current]
+
+
+@asynccontextmanager
+async def _search_session(note_id):
+    async with AsyncSessionLocal() as session:
+        # After an import PostgreSQL can estimate one row for a new owner
+        # and scan all their notes again for every node. Prefer a hash or
+        # merge join only for these library scans. SET LOCAL ends at rollback.
+        if note_id is None and session.get_bind().dialect.name == "postgresql":
+            await session.execute(text("SET LOCAL enable_nestloop = off"))
+        yield session
+
+
+async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[RetrievalCandidate]:
+    async with _search_session(note_id) as session:
         stmt = (
-            select(RagNode, Note.title)
+            select(RagNode, Note.title, Note.search_revision)
             .join(Note, Note.id == RagNode.note_id)
             .join(RagIndexState, RagIndexState.note_id == RagNode.note_id)
             .where(
                 RagNode.user_id == user_id,
                 RagNode.active.is_(True),
+                *published(),
                 RagIndexState.user_id == user_id,
                 RagIndexState.status == "indexed",
                 RagNode.source_version == RagIndexState.source_version,
@@ -114,7 +147,7 @@ async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[Retri
         RetrievalCandidate(
             node_id=node.id,
             note_id=node.note_id,
-            note_title=title,
+            note_title=title, revision=revision,
             section_key=node.section_key,
             section_path=list(node.section_path or []),
             content=node.content,
@@ -123,7 +156,7 @@ async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[Retri
             start_line=_line_number(node.node_metadata, "start_line"),
             end_line=_line_number(node.node_metadata, "end_line"),
         )
-        for node, title in rows
+        for node, title, revision in rows
     ]
 
 
@@ -150,7 +183,7 @@ async def title_retrieve(
     if note_id:
         params["note_id"] = note_id
     sql = f"""
-        SELECT node.id, node.note_id, n.title, node.section_key, node.section_path,
+        SELECT node.id, node.note_id, n.title, n.search_revision, node.section_key, node.section_path,
                node.content, node.content_hash, node.source_version, node.node_metadata,
                ({' + '.join(f'CASE WHEN {condition} THEN 1 ELSE 0 END' for condition in conditions)})::float AS raw_score
         FROM rag_v2_nodes node
@@ -162,19 +195,21 @@ async def title_retrieve(
           AND node.active = true
           AND state.status = 'indexed'
           AND node.source_version = state.source_version
+          AND state.published_revision = n.search_revision AND state.published_profile = :profile
           AND n.deleted_at IS NULL
           {note_filter}
           AND ({' OR '.join(conditions)})
         ORDER BY raw_score DESC, n.updated_at DESC, node.node_index ASC
         LIMIT :limit
     """
-    async with AsyncSessionLocal() as session:
+    async with _search_session(note_id) as session:
+        params["profile"] = profile(True)
         rows = (await session.execute(text(sql), params)).mappings().all()
     return [
         RetrievalCandidate(
             node_id=row["id"],
             note_id=row["note_id"],
-            note_title=row["title"],
+            note_title=row["title"], revision=row["search_revision"],
             section_key=row["section_key"],
             section_path=list(row["section_path"] or []),
             content=row["content"],
@@ -224,21 +259,21 @@ class _Bm25Corpus:
     index: Any
 
 
-_BM25_CORPORA: OrderedDict[tuple[str, str | None], _Bm25Corpus] = OrderedDict()
+_BM25_CORPORA = bm25_cache.cache
 
 
 async def _corpus_revision(user_id: str, note_id: str | None) -> tuple:
     # Check source versions and visible membership without reading chunks.
     query = (
-        select(Note.id, Note.title, RagIndexState.source_version, RagIndexState.updated_at)
+        select(Note.id, Note.search_revision, Note.title, RagIndexState.source_version, RagIndexState.updated_at)
         .join(RagIndexState, RagIndexState.note_id == Note.id)
         .where(Note.user_id == user_id, Note.deleted_at.is_(None), RagIndexState.user_id == user_id,
-               RagIndexState.status == "indexed")
+               RagIndexState.status == "indexed", *published())
         .order_by(Note.id)
     )
     if note_id:
         query = query.where(Note.id == note_id)
-    async with AsyncSessionLocal() as session:
+    async with _search_session(note_id) as session:
         return tuple((await session.execute(query)).all())
 
 
@@ -275,23 +310,27 @@ def _score_corpus(corpus: _Bm25Corpus, query_tokens: list[str]) -> list[float]:
 
 
 async def _get_corpus(user_id: str, note_id: str | None) -> _Bm25Corpus:
-    key = (user_id, note_id)
-    now = time.monotonic()
-    enabled = cfg.RAG_QUERY_CACHE_TTL_SECONDS > 0
-    revision = await _corpus_revision(user_id, note_id) if enabled else ()
-    cached = _BM25_CORPORA.get(key)
-    if enabled and cached is not None and cached.expires_at > now and cached.revision == revision:
-        _BM25_CORPORA.move_to_end(key)
-        return cached
-    _BM25_CORPORA.pop(key, None)
-    nodes = await _visible_nodes(user_id, note_id=note_id)
-    corpus = await asyncio.to_thread(_build_corpus, nodes, revision, now)
-    # Keep a bounded amount of document text per process.
-    if enabled and len(nodes) <= 6000 and sum(len(node.content) for node in nodes) <= 4_000_000:
-        _BM25_CORPORA[key] = corpus
-        while len(_BM25_CORPORA) > 4:
-            _BM25_CORPORA.popitem(last=False)
-    return corpus
+    from sqlalchemy import func
+    async def revision():
+        return (cfg.RAG_BM25_TOKENIZER, profile(True), await _corpus_revision(user_id, note_id))
+
+    async def load():
+        stmt = (select(func.length(RagNode.content).label("chars"))
+                .join(Note, Note.id == RagNode.note_id)
+                .join(RagIndexState, RagIndexState.note_id == Note.id)
+                .where(Note.user_id == user_id, Note.deleted_at.is_(None), RagNode.user_id == user_id,
+                       RagNode.active.is_(True), RagIndexState.user_id == user_id, *published(),
+                       RagIndexState.status == "indexed", RagNode.source_version == RagIndexState.source_version))
+        if note_id:
+            stmt = stmt.where(Note.id == note_id)
+        subset = stmt.limit(6001).subquery()
+        async with _search_session(note_id) as session:
+            total, chars = (await session.execute(select(func.count(), func.sum(subset.c.chars)))).one()
+        if total > 6000 or (chars or 0) > 4_000_000:
+            raise bm25_cache.TooLarge()
+        return await _visible_nodes(user_id, note_id=note_id)
+
+    return await bm25_cache.get((user_id, note_id), load, _build_corpus, revision)
 
 
 async def bm25_retrieve(
@@ -313,7 +352,7 @@ async def bm25_retrieve(
         results.append(replace(node, score=float(score), channels=["bm25"], scores={"bm25": round(float(score), 6)}))
         if len(results) >= limit:
             break
-    return results
+    return await current_candidates(user_id, results)
 
 
 async def vector_retrieve(
@@ -340,7 +379,7 @@ async def vector_retrieve(
     if note_id:
         params["note_id"] = note_id
     sql = f"""
-        SELECT node.id, node.note_id, n.title, node.section_key, node.section_path,
+        SELECT node.id, node.note_id, n.title, n.search_revision, node.section_key, node.section_path,
                node.content, node.content_hash, node.source_version, node.node_metadata,
                1 - (embedding.embedding <=> CAST(:query_vector AS vector)) AS similarity
         FROM rag_v2_embeddings embedding
@@ -355,22 +394,25 @@ async def vector_retrieve(
           AND embedding.embedding_model = :model
           AND embedding.embedding_dim = :dimensions
           AND embedding.status = 'indexed'
-          AND embedding.embedding IS NOT NULL
+          AND embedding.embedding IS NOT NULL AND embedding.input_hash IS NOT NULL
+          AND embedding.content_hash = node.content_hash
           AND node.active = true
           AND state.status = 'indexed'
           AND node.source_version = state.source_version
+          AND state.published_revision = n.search_revision AND state.published_profile = :profile
           AND n.deleted_at IS NULL
           {note_filter}
         ORDER BY embedding.embedding <=> CAST(:query_vector AS vector)
         LIMIT :limit
     """
     async with AsyncSessionLocal() as session:
+        params["profile"] = profile(True)
         rows = (await session.execute(text(sql), params)).mappings().all()
     return [
         RetrievalCandidate(
             node_id=row["id"],
             note_id=row["note_id"],
-            note_title=row["title"],
+            note_title=row["title"], revision=row["search_revision"],
             section_key=row["section_key"],
             section_path=list(row["section_path"] or []),
             content=row["content"],
@@ -438,6 +480,31 @@ async def _run_channel(
         }
 
 
+async def literal_retrieve(user_id, plan, note_id, limit):
+    from sqlalchemy import or_
+    # Keep the original phrase when the planner splits an interrogative suffix.
+    phrase = re.sub(r"(怎么办|怎么做|是什么|如何处理|有哪些)[？?。]*$", "", plan.normalized_query)
+    terms = sorted({word for word in [phrase, *plan.terms] if len(word) >= 2},
+                   key=lambda word: (-len(word), word))[:5]
+    if not terms:
+        return []
+    stmt = (select(RagNode, Note.title, Note.search_revision)
+            .join(Note, Note.id == RagNode.note_id)
+            .join(RagIndexState, RagIndexState.note_id == Note.id)
+            .where(Note.user_id == user_id, Note.deleted_at.is_(None), RagNode.user_id == user_id,
+                   RagNode.active.is_(True), RagIndexState.user_id == user_id, *published(),
+                   RagIndexState.status == "indexed", RagNode.source_version == RagIndexState.source_version,
+                   or_(*(RagNode.content.icontains(word, autoescape=True) for word in terms)))
+            .limit(limit))
+    if note_id:
+        stmt = stmt.where(Note.id == note_id)
+    async with _search_session(note_id) as session:
+        rows = (await session.execute(stmt)).all()
+    return [RetrievalCandidate(node.id, node.note_id, title, node.section_key, list(node.section_path or []),
+            node.content, node.content_hash, node.source_version, revision=revision, channels=["literal"],
+            score=1.0, scores={"literal": 1.0}) for node, title, revision in rows]
+
+
 async def retrieve_candidates(
     user_id: str,
     query: str,
@@ -454,9 +521,52 @@ async def retrieve_candidates(
         callbacks.append(("bm25", lambda: bm25_retrieve(user_id, query_plan, note_id=note_id, limit=candidate_limit)))
     if cfg.RAG_VECTOR_ENABLED:
         callbacks.append(("vector", lambda: vector_retrieve(user_id, query_plan, note_id=note_id, limit=candidate_limit)))
-    results = await asyncio.gather(*[_run_channel(name, callback) for name, callback in callbacks])
+    async def channel(name, callback):
+        if name != "bm25":
+            return await _run_channel(name, callback)
+        # Start a bounded SQL probe while waiting for cold tokenization. It has
+        # the same deadline as BM25 and never becomes part of a warm ranking.
+        async def probe():
+            return await _run_channel("literal", lambda: literal_retrieve(
+                user_id, query_plan, note_id, candidate_limit))
+
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        deadline = started + cfg.RAG_CHANNEL_TIMEOUT_MS / 1000
+        warm = bm25_cache.cache.get((user_id, note_id))
+        pending = None
+        if not warm or warm.expires_at <= time.monotonic():
+            pending = asyncio.create_task(probe())
+        try:
+            result = await _run_channel(name, callback)
+            if result[2].get("status") != "timeout" and result[2].get("error") != "TooLarge":
+                return result
+            if pending and pending.done():
+                supplemental.append(pending.result())
+            else:
+                async with asyncio.timeout_at(deadline):
+                    supplemental.append(await (pending or probe()))
+            return result
+        except asyncio.TimeoutError:
+            supplemental.append(("literal", [], {
+                "status": "timeout", "count": 0, "durationMs": round((clock() - started) * 1000, 2),
+            }))
+            return result
+        finally:
+            if pending and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+    supplemental = []
+    results = await asyncio.gather(*(channel(name, callback) for name, callback in callbacks))
+    results.extend(supplemental)
     channels = {name: candidates for name, candidates, _trace in results}
     channel_trace = {name: trace for name, _candidates, trace in results}
+    from app.services.observability import record_metric
+    for name, trace in channel_trace.items():
+        record_metric("retrieval", name, status=trace["status"], duration_ms=trace["durationMs"])
+        if trace["status"] == "timeout":
+            record_metric("timeout", name)
     fused = weighted_rrf(channels, limit=candidate_limit)
     return RetrievalResult(
         query_plan=query_plan,
