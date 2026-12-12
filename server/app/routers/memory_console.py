@@ -42,7 +42,7 @@ async def overview(user: CurrentUser = Depends(console_user)):
         settings, state = await control(session, user.id)
         jobs = (await session.scalars(select(IntegrationOutbox).where(
             IntegrationOutbox.user_id == user.id,
-            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete"])
+            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete", "memory.attempt.cleanup"])
         ).order_by(IntegrationOutbox.created_at.desc()).limit(30))).all()
         sources = {s.id: s.status for s in (await session.scalars(select(MemorySource).where(
             MemorySource.user_id == user.id, MemorySource.id.in_([j.aggregate_id for j in jobs])))).all()}
@@ -63,11 +63,13 @@ async def retry(job_id: str, user: CurrentUser = Depends(console_user)):
         # Worker owns the outbox row before taking the owner lock; keep the same order.
         item = await session.scalar(select(IntegrationOutbox).where(IntegrationOutbox.id == job_id,
             IntegrationOutbox.user_id == user.id).with_for_update())
-        if item is None or item.topic not in {"memory.retain.requested", "memory.source.delete"}:
+        if item is None or item.topic not in {"memory.retain.requested", "memory.source.delete", "memory.attempt.cleanup"}:
             raise HTTPException(404, "处理记录不存在。")
         await lock_owner(session, user.id)
         settings, state = await control(session, user.id)
-        source = await session.get(MemorySource, item.aggregate_id)
+        from app.models.db import MemoryWriteAttempt
+        model = MemoryWriteAttempt if item.topic == "memory.attempt.cleanup" else MemorySource
+        source = await session.get(model, item.aggregate_id)
         if item.status != "dead" or source is None or source.user_id != user.id:
             raise HTTPException(409, "该任务无需重试。")
         if item.topic == "memory.retain.requested" and (not settings.memory_enabled or source.status != "queued"

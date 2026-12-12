@@ -60,7 +60,7 @@ async def dispatch_outbox(session: AsyncSession, item: IntegrationOutbox) -> Non
         from app.models.db import MemorySource
         source = await session.get(MemorySource, item.aggregate_id)
         if source and source.user_id == item.user_id and source.status == "deleted":
-            await configured_engine(source.engine).delete_source(item.user_id, source.id)
+            await configured_engine(source.engine).delete_source(item.user_id, source.engine_document_id or source.id)
         return
     if item.topic == "memory.sync.requested":
         if not item.user_id:

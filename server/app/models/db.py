@@ -61,9 +61,30 @@ class UserSettings(Base):
     user: Mapped["User"] = relationship(back_populates="settings")
 
 
+class MemoryWriteAttempt(Base):
+    __tablename__ = "memory_write_attempts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"))
+    outbox_id: Mapped[str] = mapped_column(String(64))
+    locked_by: Mapped[str] = mapped_column(String(160))
+    locked_at: Mapped[datetime] = mapped_column(DateTime)
+    engine: Mapped[str] = mapped_column(String(32))
+    source_ids: Mapped[list] = mapped_column(JSON)
+    expected_versions: Mapped[dict] = mapped_column(JSON)
+    external_ids: Mapped[dict] = mapped_column(JSON, default=dict)
+    status: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    __table_args__ = (Index("uq_memory_active_owner", "user_id", unique=True,
+                            postgresql_where=text("status IN ('prepared','executing')"),
+                            sqlite_where=text("status IN ('prepared','executing')")),)
+
+
 class MemorySource(Base):
     """Source lifecycle, evidence and resolved dialogue claims. Legacy sources use engine facts."""
     __tablename__ = "memory_sources"
+    engine_document_id: Mapped[Optional[str]] = mapped_column(String(64))
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(64), ForeignKey("users.id", ondelete="CASCADE"), index=True)

@@ -75,3 +75,57 @@ class ArchitectureDB(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await repo.expire(3, now=future), 1)
                 self.assertFalse(await repo.succeed(second))
                 self.assertEqual((await s.get(IntegrationOutbox, second.id)).status, "dead")
+
+    async def test_paused_retain(self):
+        from unittest.mock import patch
+        from app.config import cfg
+        from app.memory.gateway import MemoryGateway
+        from app.models.db import MemorySource, MemoryWriteAttempt
+        from app.providers.memory_registry import MEMORY_ENGINES
+        from app.services.user_settings import update_user_memory_enabled
+        from app.workers.outbox_worker import _process_one
+        uid = await self.owner()
+        started, resume = asyncio.Event(), asyncio.Event()
+        external = set()
+
+        class Slow:
+            name = 'hindsight'
+
+            async def ensure_bank(self, *args):
+                pass
+
+            async def retain(self, owner, *, source_id, **kw):
+                started.set()
+                await resume.wait()
+                external.add(source_id)
+
+            async def list(self, *args, **kw):
+                return []
+
+            async def delete_source(self, owner, key):
+                external.discard(key)
+
+        with patch.dict(MEMORY_ENGINES, {"hindsight": Slow}), patch.object(cfg, "MEMORY_ENGINE", "hindsight"):
+            async with S.begin() as s:
+                src = await MemoryGateway(Slow()).enqueue_source(
+                    s, uid, "test", source_key="case", state={}, metadata={}, trace_id=None)
+            before = engine.pool.checkedout()
+            task = asyncio.create_task(_process_one())
+            try:
+                await asyncio.wait_for(started.wait(), 8)
+                self.assertEqual(engine.pool.checkedout(), before)
+                async with S.begin() as s:
+                    await asyncio.wait_for(update_user_memory_enabled(s, uid, False), 3)
+                await asyncio.sleep(4.1)
+            finally:
+                resume.set()
+                await task
+            self.assertNotIn(src.id, external)
+            self.assertEqual(len(external), 1)
+            for _ in range(3):
+                if not await _process_one():
+                    break
+            self.assertFalse(external)
+            async with S() as s:
+                self.assertNotEqual((await s.get(MemorySource, src.id)).status, "stored")
+                self.assertEqual(await s.scalar(select(MemoryWriteAttempt.status).filter_by(user_id=uid)), "cleaned")

@@ -10,7 +10,7 @@ from app.models.db import IntegrationOutbox
 from app.utils import random_id
 
 MANAGED_MEMORY_TOPICS = frozenset({
-    "memory.retain.requested", "memory.source.delete", "memory.legacy.review", "memory.chat.learn",
+    "memory.attempt.cleanup", "memory.retain.requested", "memory.source.delete", "memory.legacy.review", "memory.chat.learn",
 })
 
 
@@ -75,6 +75,8 @@ class OutboxRepository:
         )
         if item is None:
             return None
+        if item.topic == "memory.retain.requested" and item.locked_at:
+            await self.abandon(item)
         item.status = "attachment_processing" if item.topic == "attachment.object.cleanup" else ("memory_processing" if item.topic in MANAGED_MEMORY_TOPICS else "processing")
         item.locked_by = worker_id
         item.locked_at = now
@@ -117,5 +119,20 @@ class OutboxRepository:
         ).order_by(last, IntegrationOutbox.id).limit(50).with_for_update(skip_locked=True)
             .execution_options(populate_existing=True))).all()
         for item in rows:
+            if item.topic == "memory.retain.requested":
+                await self.abandon(item)
             await self.fail(item, code="LEASE_EXHAUSTED", message="Outcome unknown after last attempt")
         return len(rows)
+
+    async def abandon(self, item, *, late=False):
+        from app.models.db import MemoryWriteAttempt as Attempt
+        attempt = await self.session.scalar(select(Attempt).where(
+            Attempt.outbox_id == item.id, Attempt.user_id == item.user_id, Attempt.locked_by == item.locked_by,
+            Attempt.locked_at == item.locked_at).with_for_update())
+        if not attempt or attempt.status == "published":
+            return
+        attempt.status = "cleanup_pending"
+        token = random_id() if late else "initial"
+        await self.enqueue(topic="memory.attempt.cleanup", aggregate_type="memory_attempt",
+                           aggregate_id=attempt.id, user_id=item.user_id, payload={},
+                           idempotency_key=f"cleanup:{attempt.id}:{token}")

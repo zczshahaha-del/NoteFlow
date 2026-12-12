@@ -36,6 +36,13 @@ async def _heartbeat(item):
 
 
 async def _dispatch(claim):
+    if claim.topic == "memory.attempt.cleanup":
+        from app.memory.attempts import cleanup
+        return await cleanup(claim)
+    if claim.topic == "memory.retain.requested":
+        from app.memory.attempts import retain
+        if await retain(claim) is not False:
+            return
     async with AsyncSessionLocal.begin() as session:
         item = await session.scalar(select(type(claim)).where(*owns(claim)))
         if not item:
@@ -57,6 +64,8 @@ async def _process_one() -> bool:
             record_metric("outbox", "dispatch")
         except Exception as exc:
             async with AsyncSessionLocal.begin() as session:
+                if item.topic == "memory.retain.requested":
+                    await OutboxRepository(session).abandon(item, late=True)
                 await OutboxRepository(session).fail(item, code=type(exc).__name__, message=type(exc).__name__)
             record_metric("outbox", "dispatch", status="failed")
             structured_log(logger, logging.WARNING, "outbox_failed", outbox_id=item.id,
