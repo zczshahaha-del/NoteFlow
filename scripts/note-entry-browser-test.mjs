@@ -29,6 +29,7 @@ window.fetch=async(input,init={})=>{const url=String(input);calls.push(url);
     return response({attachment:{fileName:'example.txt',contentType:'text/plain',downloadUrl:'/synthetic-download'}});
   }
   if(init.method==='PUT'&&url.startsWith('/api/notes/')){
+    if(window.noteEntryTest.holdSave)await window.noteEntryTest.holdSave;
     if(window.noteEntryTest.saveFail)return response({error:'合成保存失败'},503);
     const id=url.split('/').at(-1);serverContents.set(id,JSON.parse(init.body).content);return response({note:note(id)});
   }
@@ -145,13 +146,22 @@ try {
   await page.evaluate(()=>window.noteEntryTest.replyUpload());
   assert(!(await page.locator('.note-content').textContent()).includes('late.txt'));
   await page.evaluate(()=>window.noteEntryTest.select('C'));await ready(page,'C');
+  // Reopening C may fetch its latest outline. Isolate this from the actual
+  // keystrokes, and hold the write acknowledgement until the local check.
+  await page.waitForFunction(()=>window.noteEntryTest.store.getState().activeEditorSectionId==='section-C');
+  const reopenedReads=await page.evaluate(()=>{
+    const t=window.noteEntryTest;
+    t.holdSave=new Promise(resolve=>{t.releaseSave=resolve});
+    return t.calls.filter(url=>url.endsWith('/C/outline')).length;
+  });
   const endKey=await page.evaluate(()=>/Mac/.test(navigator.platform)?'Meta+ArrowDown':'Control+End');
   const editor=page.locator('.note-content');await editor.locator('h1').first().click();await page.keyboard.press(endKey);await page.keyboard.type('stable-edit');
   assert((await editor.textContent()).endsWith('stable-edit'),JSON.stringify(await page.evaluate(()=>({text:document.querySelector('.note-content').textContent,focus:document.activeElement?.outerHTML?.slice(0,100),selection:window.noteEntryTest.editor.state.selection.toJSON()}))));
   assert((await page.evaluate(()=>window.noteEntryTest.store.getState().fileContents.C)).includes('stable-edit'));
-  assert.equal(await page.evaluate(()=>window.noteEntryTest.calls.filter(url=>url.endsWith('/C/outline')).length),outlineReads,'Local input does not read an outdated outline');
+  assert.equal(await page.evaluate(()=>window.noteEntryTest.calls.filter(url=>url.endsWith('/C/outline')).length),reopenedReads,'Local input does not read an outdated outline');
   await page.evaluate(()=>{const store=window.noteEntryTest.store;store.setState({treeData:store.getState().treeData.map(folder=>({...folder,children:folder.children.map(node=>node.id==='C'?{...node,indexStatus:'indexed',updatedAt:'2026-10-12T00:00:00Z'}:node)}))});});
-  await page.waitForFunction(before=>window.noteEntryTest.calls.filter(url=>url.endsWith('/C/outline')).length===before+1,outlineReads);
+  await page.waitForFunction(before=>window.noteEntryTest.calls.filter(url=>url.endsWith('/C/outline')).length===before+1,reopenedReads);
+  await page.evaluate(()=>window.noteEntryTest.releaseSave());
   await page.waitForFunction(()=>window.noteEntryTest.store.getState().activeEditorSectionId==='section-C');
   assert.equal(await page.evaluate(()=>document.getAnimations().filter(a=>a.animationName==='note-entry-reveal' && a.playState==='running').length),0,'Editing cannot replay the entry animation');
   await page.evaluate(()=>window.noteEntryTest.select('failed'));await ready(page,'failed');

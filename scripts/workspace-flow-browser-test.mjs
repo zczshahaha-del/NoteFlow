@@ -58,7 +58,7 @@ async function settle(page){await page.evaluate(async()=>{for(let i=0;i<5;i++){a
 async function ready(page,id){await page.waitForFunction(id=>document.querySelector('.note-entry')?.dataset.ready==='true'&&document.querySelector('.tiptap')?.textContent.includes(id+' 章节 80')&&!window.flowTest.editor?.isDestroyed,id);await settle(page)}
 async function phase(page,action){await settle(page);await page.evaluate(()=>{window.flowTest.reset();window.flowTasks=[];window.flowObserver=new PerformanceObserver(list=>window.flowTasks.push(...list.getEntries().map(e=>Math.round(e.duration))));window.flowObserver.observe({type:'longtask'});window.flowFrames=[];window.flowSample=true;const sample=t=>{window.flowFrames.push(t);if(window.flowSample)requestAnimationFrame(sample)};requestAnimationFrame(sample)});await action();await settle(page);return page.evaluate(()=>{window.flowSample=false;window.flowObserver.disconnect();const f=window.flowFrames;return {...window.flowTest.stats,longTasks:window.flowTasks,maxFrameGap:Math.round(Math.max(0,...f.slice(1).map((t,i)=>t-f[i])))}})}
 try{
- for(const width of [1277,800,320]){
+ for(const width of [1440,1277,800,390,320]){
   const context=await browser.newContext({viewport:{width,height:900},hasTouch:width<1000}),errors=[],requests=[];
   await context.route('**/*',r=>{requests.push(r.request().url());return r.abort()});
   const page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));
@@ -70,7 +70,10 @@ try{
   assert.equal(reading.serialize,0);assert.equal(reading.highlight,0);
   const body=page.locator('.tiptap.note-content');
   const original=await body.textContent();
-  await page.evaluate(()=>{const e=window.flowTest.editor;const p=[...e.view.dom.querySelectorAll('p')].find(n=>{const r=n.getBoundingClientRect();return r.top>180&&r.top<500});if(!p)throw Error('No visible paragraph');const pos=e.view.posAtDOM(p,0);e.chain().focus(undefined,{scrollIntoView:false}).setTextSelection({from:pos+1,to:pos+9}).run()});
+  await page.evaluate(()=>window.flowTest.editor.view.focus());
+  await settle(page);
+  await page.evaluate(()=>{const e=window.flowTest.editor;const p=[...e.view.dom.querySelectorAll('p')].find(n=>{const r=n.getBoundingClientRect();return r.top>180&&r.top<500});if(!p)throw Error('No visible paragraph');const pos=e.view.posAtDOM(p,0);e.commands.setTextSelection({from:pos+1,to:pos+9})});
+  if(width<768)await page.locator(".selection-toolbar-button[aria-label=更多]").click();
   const highlighter=page.getByRole('button',{name:'高亮',exact:true});await highlighter.waitFor();
   await highlighter.click();assert.equal(await body.textContent(),original);assert.equal(await body.locator('mark').count(),1);
   await page.keyboard.press('ControlOrMeta+z');await page.waitForFunction(()=>!document.querySelector('.tiptap mark'));
