@@ -60,6 +60,9 @@ class Config:
     PROMPT_RELEASE_ROOT: str = _env("PROMPT_RELEASE_ROOT")
     PORT: str = _env("PORT", "8080")
     CORS_ORIGINS: list[str] = [o.strip() for o in _env("CORS_ORIGIN", "http://127.0.0.1:5173,http://localhost:5173").split(",") if o.strip()]
+    DB_POOL_SIZE: int = max(1, _env_int("DB_POOL_SIZE", 10))
+    DB_MAX_OVERFLOW: int = max(0, _env_int("DB_MAX_OVERFLOW", 20))
+    DB_POOL_TIMEOUT: int = max(1, _env_int("DB_POOL_TIMEOUT", 30))
     DB_HOST: str = _env("DB_HOST", "127.0.0.1")
     DB_PORT: str = _env("DB_PORT", "5432")
     DB_USER: str = _env("DB_USER", "noteflow")

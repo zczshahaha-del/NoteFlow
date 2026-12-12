@@ -45,8 +45,11 @@ async def get(key, load, build, recheck):
         cache.pop(key, None)
         for _ in range(2):
             nodes = await load()
+            from app.services.observability import record_metric
+            started = time.monotonic()
             build_count += 1
             value = await asyncio.get_running_loop().run_in_executor(executor, build, nodes, target, 0)
+            record_metric("bm25", "build", duration_ms=(time.monotonic() - started) * 1000)
             current = await recheck()
             if current != target:
                 target = current

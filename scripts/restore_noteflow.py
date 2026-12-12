@@ -104,7 +104,7 @@ def main() -> int:
         user=args.user, create=args.create, attachment_target=args.attachment_target,
         hindsight_container=args.hindsight_container, hindsight_target_database=args.hindsight_target_database,
     )
-    print(json.dumps({"restored": True, "targetDatabase": args.target_database}, ensure_ascii=False))
+    print(json.dumps({"restored": True, "targetDatabase": args.target_database, "verifiedBackupAt": manifest["createdAt"], "batch": manifest.get("batch")}, ensure_ascii=False))
     return 0
 
 

@@ -122,7 +122,11 @@ def metrics_snapshot() -> dict[str, Any]:
             "averageDurationMs": round(_duration_totals_ms[route] / count, 2) if count else 0,
             **_latency_summary(_route_duration_samples_ms[route]),
         }
+    import resource
+    import sys
     return {
+        "peakMiB": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss /
+                         (1024**2 if sys.platform == "darwin" else 1024), 2),
         "routes": routes,
         "statuses": dict(_status_counts),
         "totalRequests": sum(_request_counts.values()),
@@ -207,3 +211,47 @@ def install_observability(app: FastAPI) -> None:
     async def handle_unexpected_error(request: Request, error: Exception):
         logger.exception("unhandled request error", exc_info=error)
         return _error_response(request, 500, "服务器暂时无法完成请求", "INTERNAL_ERROR")
+
+
+async def architecture_snapshot(*, processes=1, reserve=10):
+    """Internal aggregate diagnostics only. No prompts, account keys or filenames."""
+    from sqlalchemy import text
+    from app.config import cfg
+    from app.database import AsyncSessionLocal, engine
+    from app.services.note_indexing import profile
+    from app.rag.pipeline import bm25_cache
+    async with AsyncSessionLocal() as s:
+        stats = dict((await s.execute(text("""
+            SELECT current_setting('max_connections')::int AS capacity,
+                current_setting('superuser_reserved_connections')::int AS reserved,
+                (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend') AS clients,
+                (SELECT count(*) FROM integration_outbox WHERE status='dead') AS dead,
+                (SELECT count(*) FROM integration_outbox
+                 WHERE (status IN ('pending','memory_pending','attachment_pending') AND attempts>=max_attempts)
+                    OR (status IN ('processing','memory_processing','attachment_processing')
+                        AND coalesce(heartbeat_at,locked_at) IS NULL)) AS anomalous,
+                (SELECT count(*) FROM memory_write_attempts WHERE status='cleanup_pending') AS compensation,
+                (SELECT count(*) FROM note_index_jobs WHERE status='failed') AS failed_indexes,
+                (SELECT count(*) FROM notes n LEFT JOIN rag_v2_index_states r ON n.id=r.note_id
+                  WHERE n.deleted_at IS NULL AND (n.section_revision IS DISTINCT FROM n.search_revision
+                     OR n.section_profile IS DISTINCT FROM :sections OR r.published_revision IS DISTINCT FROM n.search_revision
+                     OR r.published_profile IS DISTINCT FROM :rag OR r.status IS DISTINCT FROM 'indexed')) AS outdated,
+                coalesce(extract(epoch FROM (now() AT TIME ZONE 'UTC' - least(
+                    (SELECT min(available_at) FROM integration_outbox
+                      WHERE status IN ('pending','memory_pending','attachment_pending')),
+                    (SELECT min(created_at) FROM note_index_jobs WHERE status='pending')
+                )))::int,0) AS oldest_seconds
+        """), {"sections": profile(False), "rag": profile(True)})).mappings().one())
+    stats["oldest_seconds"] = max(0, stats["oldest_seconds"])
+    stats["max_pool_connections"] = (cfg.DB_POOL_SIZE + cfg.DB_MAX_OVERFLOW) * processes
+    stats["headroom"] = (stats["capacity"] - stats["reserved"] - reserve - stats["clients"]
+                         - stats["max_pool_connections"])
+    stats["checked_out"] = engine.pool.checkedout()
+    stats["bm25_building"] = len(bm25_cache.building)
+    stats["bm25_cached"] = len(bm25_cache.cache)
+    stats["alerts"] = [k for k in ("dead", "anomalous", "compensation") if stats[k]]
+    if stats["oldest_seconds"] > 600:
+        stats["alerts"].append("delayed")
+    if stats["headroom"] < 0:
+        stats["alerts"].append("capacity")
+    return stats

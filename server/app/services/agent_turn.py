@@ -61,6 +61,7 @@ def _langgraph_response(
     )
 
     async def stream():
+        first_started = time.monotonic()
         answer_parts: list[str] = []
         sources: list[dict] = []
         context_mode: Optional[str] = None
@@ -90,7 +91,12 @@ def _langgraph_response(
                         if event.type == "agent_session":
                             data.setdefault("intent", intent)
                         elif event.type == "choices" and not failed:
-                            answer_parts.append(_event_delta_text(data))
+                            delta = _event_delta_text(data)
+                            if delta and not answer_parts:
+                                from app.services.observability import record_metric
+                                record_metric("agent", "first_token", duration_ms=(time.monotonic() - first_started) * 1000)
+                            if delta:
+                                answer_parts.append(delta)
                         elif event.type == "answer_replace":
                             answer_parts = [str(data.get("content") or "")]
                         elif event.type == "context":

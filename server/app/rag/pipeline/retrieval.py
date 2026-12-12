@@ -522,6 +522,11 @@ async def retrieve_candidates(
     results = await asyncio.gather(*(channel(name, callback) for name, callback in callbacks))
     channels = {name: candidates for name, candidates, _trace in results}
     channel_trace = {name: trace for name, _candidates, trace in results}
+    from app.services.observability import record_metric
+    for name, trace in channel_trace.items():
+        record_metric("retrieval", name, status=trace["status"], duration_ms=trace["durationMs"])
+        if trace["status"] == "timeout":
+            record_metric("timeout", name)
     fused = weighted_rrf(channels, limit=candidate_limit)
     bm = channel_trace.get("bm25", {})
     if bm.get("status") == "timeout" or bm.get("error") == "TooLarge":
