@@ -15,7 +15,7 @@
 
 项目文件与模块的放置规则见[项目目录规范](architecture/project-layout.md)。
 
-最新[架构复核与优化顺序](architecture/architecture-review-2026-12-13.md)记录了笔记版本回退、检索冷启动、设置并发、后台任务和附件备份的隔离验证，附改造建议及验收条件。
+准备实施架构改造时，先读[五阶段技术方案](architecture/implementation-plan-2026-12-13.md)，再按[执行清单与验收手册](architecture/implementation-checklist-2026-12-13.md)中的 T01 至 T14 推进。当前为待实施设计。问题复现与原始数据见[架构复核与优化顺序](architecture/architecture-review-2026-12-13.md)。
 
 现有系统的职责、数据归属、失败行为和改进顺序见[系统分工与成熟度盘点](architecture/system-module-review-2026-10-31.md)。这是当前实现的审查记录；已实现基础、待补缺口与未验收范围分别说明，不等同于以下从零重规划提案已落地。
 
