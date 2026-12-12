@@ -5,7 +5,7 @@ import os
 import shutil
 import subprocess
 import tarfile
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 
 def query(container, user, database, sql):
@@ -15,11 +15,19 @@ def query(container, user, database, sql):
 
 
 def inventory(container, user, database):
-    raw = query(container, user, database, """
+    # 0013/0014 have no attempt table yet. A cleanup job can outlive its
+    # source and deliberately contains no provider data in its payload.
+    has_attempts = query(container, user, database,
+                         "SELECT to_regclass('public.memory_write_attempts') IS NOT NULL") == "t"
+    attempts = """OR EXISTS(SELECT 1 FROM memory_write_attempts WHERE engine='hindsight'
+                             AND status IN ('prepared','executing','cleanup_pending'))""" if has_attempts else ""
+    raw = query(container, user, database, f"""
         SELECT json_build_object('revision', (SELECT version_num FROM alembic_version),
         'paired', EXISTS(SELECT 1 FROM memory_sources WHERE engine='hindsight' AND status != 'deleted')
-            OR EXISTS(SELECT 1 FROM integration_outbox WHERE topic LIKE 'memory.%'
-                       AND status NOT IN ('succeeded','cancelled') AND payload->>'engine'='hindsight'),
+            OR EXISTS(SELECT 1 FROM integration_outbox o
+                       LEFT JOIN memory_sources m ON o.aggregate_id=m.id AND o.user_id=m.user_id
+                       WHERE o.topic LIKE 'memory.%' AND o.status NOT IN ('succeeded','cancelled')
+                       AND (o.payload->>'engine'='hindsight' OR m.engine='hindsight')) {attempts},
         'objects', COALESCE((SELECT json_agg(json_build_object('key',storage_key,'bytes',size,'sha256',sha256)
           ORDER BY storage_key) FROM note_attachments),'[]'::json))
     """)
