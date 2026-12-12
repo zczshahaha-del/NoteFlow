@@ -23,6 +23,9 @@ from app.workers.outbox_worker import start_outbox_worker, stop_outbox_worker
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 cfg.validate_security()
+# bm25s creates a multiprocessing progress lock even with show_progress=False.
+# Its no-progress backend needs no named semaphores in the API process.
+os.environ.setdefault("DISABLE_TQDM", "1")
 
 
 @asynccontextmanager
