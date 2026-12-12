@@ -35,8 +35,9 @@ async def update_settings(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
-        settings = await get_or_create_user_settings(session, user.id)
-        if payload.memoryEnabled is not None:
+        if payload.memoryEnabled is None:
+            settings = await get_or_create_user_settings(session, user.id)
+        else:
             settings = await update_user_memory_enabled(session, user.id, payload.memoryEnabled)
         await session.commit()
         await session.refresh(settings)
