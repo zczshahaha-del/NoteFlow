@@ -165,3 +165,31 @@ class ArchitectureDB(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await _process_one())
             self.assertEqual(await gateway.read(uid), [])
             self.assertEqual(await provider.list(uid), [])
+
+    async def test_page_cursor(self):
+        from app.models.db import Note
+        from app.routers.notes import list_notes
+        from fastapi import HTTPException
+        uid, other = await self.owner(), await self.owner()
+        async with S.begin() as s:
+            for i in range(5):
+                s.add(Note(id=uid+str(i), title=str(i), user_id=uid, content="private", is_pinned=i == 0))
+        async def page(cursor=None, owner=uid, scope="active"):
+            return await list_notes(False, SimpleNamespace(id=owner), False, scope, 2, cursor)
+        first = await page()
+        self.assertEqual(first["notes"][0]["title"], "0")
+        self.assertNotIn("content", first["notes"][0])
+        second = await page(first["nextCursor"])
+        self.assertEqual(second, await page(first["nextCursor"]))
+        third = await page(second["nextCursor"])
+        self.assertIsNone(third["nextCursor"])
+        self.assertEqual(len({n["id"] for r in (first, second, third) for n in r["notes"]}), 5)
+        for owner, scope in ((other, "active"), (uid, "trash")):
+            with self.assertRaises(HTTPException) as error:
+                await page(first["nextCursor"], owner, scope)
+            self.assertEqual(error.exception.status_code, 400)
+        async with S.begin() as s:
+            (await s.get(Note, uid+"0")).title = "modified"
+        with self.assertRaises(HTTPException) as error:
+            await page(second["nextCursor"])
+        self.assertEqual(error.exception.status_code, 409)

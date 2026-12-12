@@ -32,7 +32,8 @@ import {
   deleteNote,
   getNote,
   listIndexJobs,
-  listNotes,
+  loadCatalog,
+  notePage,
   NoteVersionConflictError,
   reindexNote as reindexNoteRequest,
   restoreNote,
@@ -2681,7 +2682,11 @@ export const useAppStore = create<InternalAppState>((set, get) => ({
     const userId = get().hydratedUserId;
     if (!userId) return;
     void restoreNote(id)
-      .then(() => loadStructuredWorkspace(userId, id))
+      .then(() => {
+        if (get().hydratedUserId !== userId) return;
+        set(state => ({ deletedNotes: state.deletedNotes.filter(n => n.id !== id) }));
+        return loadStructuredWorkspace(userId, id);
+      })
       .catch((error) => {
         set({ workspaceError: error instanceof Error ? error.message : "恢复笔记失败" });
       });
@@ -2867,6 +2872,24 @@ export const useAppStore = create<InternalAppState>((set, get) => ({
   },
 }));
 
+let trashRequest = 0;
+
+export async function loadTrash(cursor?: string) {
+  const owner = useAppStore.getState().hydratedUserId;
+  const request = ++trashRequest;
+  if (!owner) return;
+  const page = await notePage("trash", cursor);
+  if (request !== trashRequest || owner !== useAppStore.getState().hydratedUserId) return;
+  useAppStore.setState(state => {
+    const notes = new Map((cursor ? state.deletedNotes : []).map(n => [n.id, n]));
+    for (const { id, title, deletedAt } of page.notes) {
+      if (deletedAt) notes.set(id, { id, title, deletedAt });
+    }
+    return { deletedNotes: [...notes.values()] };
+  });
+  return page.nextCursor || undefined;
+}
+
 async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?: string | null) {
   const request = {};
   workspaceLoadRequest = request;
@@ -2876,11 +2899,8 @@ async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?:
   useAppStore.getState().setWorkspaceError(null);
 
   try {
-    let categories = await listCategories();
+    let { categories, notes } = await loadCatalog(ownsRequest);
     if (!ownsRequest()) return;
-    let allNotes = await listNotes(true);
-    if (!ownsRequest()) return;
-    let notes = allNotes.filter((note) => !note.deletedAt);
 
     if (categories.length === 0 && notes.length === 0) {
       const legacySnapshot = await loadKnowledgeBase(userId);
@@ -2890,10 +2910,8 @@ async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?:
           await clearKnowledgeBase().catch(() => {});
         } else {
           await migrateKnowledgeBase();
-          categories = await listCategories();
-          allNotes = await listNotes(true);
+          ({ categories, notes } = await loadCatalog(ownsRequest));
           if (!ownsRequest()) return;
-          notes = allNotes.filter((note) => !note.deletedAt);
         }
       }
     }
@@ -2910,15 +2928,6 @@ async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?:
       if (snapshot.selectedFileId && snapshot.fileContents[snapshot.selectedFileId] === undefined) {
         void readOpenedNote(snapshot.selectedFileId);
       }
-      useAppStore.setState({
-        deletedNotes: allNotes
-          .filter((note) => note.deletedAt)
-          .map((note) => ({
-            id: note.id,
-            title: note.title,
-            deletedAt: note.deletedAt,
-          })),
-      });
       await clearKnowledgeBase().catch(() => {});
     } else {
       const current = snapshotFromState(useAppStore.getState());
@@ -2929,15 +2938,6 @@ async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?:
       }, started, current, userId);
       emptySnapshot.selectedFileId = resolveSelectedFileId(emptySnapshot.treeData, current.selectedFileId);
       useAppStore.getState().replaceSnapshot(emptySnapshot);
-      useAppStore.setState({
-        deletedNotes: allNotes
-          .filter((note) => note.deletedAt)
-          .map((note) => ({
-            id: note.id,
-            title: note.title,
-            deletedAt: note.deletedAt,
-          })),
-      });
     }
 
     if (ownsRequest()) useAppStore.getState().setServerSyncReady(true);

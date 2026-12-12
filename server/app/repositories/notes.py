@@ -58,7 +58,8 @@ class NoteRepository(Repository):
             statement = statement.with_for_update(key_share=True).execution_options(populate_existing=True)
         return await self.session.scalar(statement)
 
-    async def list(self, user_id: str, *, include_deleted: bool = False, include_content: bool = True) -> list[Note]:
+    async def list(self, user_id: str, *, include_deleted: bool = False, include_content: bool = True,
+                   scope=None, after=None, limit=None) -> list[Note]:
         user_id = require_user_id(user_id)
         stmt = select(Note).where(Note.user_id == user_id)
         if not include_content:
@@ -67,11 +68,17 @@ class NoteRepository(Repository):
                 Note.index_status, Note.created_at, Note.updated_at, Note.deleted_at,
                 raiseload=True,
             ))
-        if not include_deleted:
-            stmt = stmt.where(Note.deleted_at.is_(None))
-        result = await self.session.execute(
-            stmt.order_by(Note.is_pinned.desc(), Note.updated_at.desc())
-        )
+        from sqlalchemy import tuple_
+        if scope == "trash":
+            stmt = stmt.where(Note.deleted_at.is_not(None))
+            keys = (Note.deleted_at, Note.id)
+        else:
+            if scope == "active" or not include_deleted:
+                stmt = stmt.where(Note.deleted_at.is_(None))
+            keys = (Note.is_pinned, Note.updated_at, Note.id)
+        if after:
+            stmt = stmt.where(tuple_(*keys) < tuple(after))
+        result = await self.session.execute(stmt.order_by(*(key.desc() for key in keys)).limit(limit))
         return list(result.scalars().all())
 
     async def get_category(
@@ -92,7 +99,7 @@ class NoteRepository(Repository):
         stmt = select(NoteCategory).where(NoteCategory.user_id == user_id)
         if not include_deleted:
             stmt = stmt.where(NoteCategory.deleted_at.is_(None))
-        result = await self.session.execute(stmt.order_by(NoteCategory.sort_order, NoteCategory.created_at))
+        result = await self.session.execute(stmt.order_by(NoteCategory.sort_order, NoteCategory.created_at, NoteCategory.id))
         return list(result.scalars().all())
 
     async def descendant_category_ids(self, user_id: str, category_id: str) -> set[str]:
