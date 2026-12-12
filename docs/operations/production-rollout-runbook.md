@@ -1,40 +1,43 @@
-# NoteFlow 生产发布与恢复手册
+# 知流发布与恢复手册
 
-## 当前运行架构
+本轮只在隔离环境验收。下面的正式切换步骤须另行授权。使用同一候选提交构建前后端和迁移工具，记录镜像摘要、静态资源版本、计划停写时间、数据库版本和各项回退目标。
 
-- Agent：LangGraph
-- RAG：LlamaIndex RAG v2
-- Memory：Mem0 + NoteFlow 权限与安全投影
-- Draft/Edit：LangGraph 持久化子图
+## 发布前验证
 
-项目不再提供旧 AI 运行时或按比例灰度开关。
+1. 核对目标库、Redis、附件卷、记忆引擎和外部调用地址。准备独立 PostgreSQL 16 加 pgvector、pg_trgm 及两个独立并发测试库。按[执行清单](../architecture/implementation-checklist-2026-12-13.md)设置测试环境，执行 `npm run test:quality` 和数据库专项测试。
+2. 在**隔离开发环境**启动候选 API，使用开发验证码，确认 SMTP、邮件 webhook、真实模型和线上存储都未接入。执行 `.venv/bin/python scripts/run_release_acceptance.py --base-url http://127.0.0.1:8080 --report-name candidate`。该工具会注册并清理合成账号，清理时直连环境变量指向的数据库。禁止对正式入口运行。
+3. 预演旧库升级、补建、回退和再次升级。对照[本轮验收记录](../architecture/acceptance-2026-12-13.md)补测真实模型、引擎、移动设备和目标容量。未核对外部效果前，禁止批量重试旧任务。
 
-## 发布前
+## 停写、备份与迁移
 
-1. 备份 PostgreSQL、附件和部署配置。
-2. 执行 `python3 scripts/quality_gate.py --profile full`。
-3. 执行 `python3 scripts/run_release_acceptance.py --base-url <候选环境地址>`。
-4. 检查 `/api/health` 的 `ok`、后端日志、Outbox 和 IndexJob。
-5. 验证聊天、全库检索、草稿生成、AI 修改和记忆读取。
+1. 提醒用户同步，进入维护状态，排空请求。停掉所有旧 API、内嵌任务循环、独立脚本和其他写入者。先按[灾备手册](memory-and-disaster-recovery-runbook.md)停写并完成配对备份，恢复到隔离目标，核对正文、历史、记忆、附件读回和越权拒绝。失败则保持原服务版本，排查备份。
+2. 单一迁移执行者运行 `.venv/bin/python -m alembic -c server/alembic.ini current`，核对起点，运行 `.venv/bin/python -m alembic -c server/alembic.ini upgrade head`。检查版本为 `20261213_0015`，确认 `notes.search_revision`、章节和 RAG 发布字段、`uq_note_index_jobs_active_revision`、`memory_sources.engine_document_id` 以及 `memory_write_attempts` 的执行中账号唯一约束。保留历史任务和原哈希。应用启动仍会检查迁移，先启动一个实例，不与迁移命令并行。
+3. 按单账号先盘点，再按预算补建。把 `CURSOR` 放在仅维护者可读的目录，按账号和批次分开。默认盘点上限 10,000 篇。以下写入示例允许 100 篇、向量预算为零，遇到需调用向量服务的笔记会暂停。
 
-## 共享域名的知流发布
+```bash
+.venv/bin/python scripts/reconcile_note_indexes.py --user-id "$OWNER"
+.venv/bin/python scripts/reconcile_note_indexes.py --user-id "$OWNER" \
+  --apply --batch-size 100 --max-notes 100 --max-embedding-tokens 0 \
+  --cursor-file "$CURSOR"
+```
 
-公网 `/noteflow/` 的页面资源由源站宿主 Nginx 的独立静态目录提供，`/noteflow/api/` 由宿主转发到知流容器的 `/api/`。部署时先校验新容器仍提供 `/api/health`，再切换宿主静态根目录，保留旧目录和镜像供回退。只更新知流容器和该静态路径。上线后从公网检查首页引用的新资源及 `/noteflow/api/health`，并对比共享域名其他站点的响应。
+续跑时再传 `--after-note-id "$(cat "$CURSOR")"`。`paused` 表示预算不足，已完成的批次仍有效。预算估算按请求文本的 UTF-8 长度加余量，不代表实际结算或整个服务的消费上限。补算前核对供应商、模型和授权额度。待后台任务排空后，从头只读复查 `missing`、`stale`、`unknown` 及向量缺失计数。历史失败行保留，单独核对是否已有当前成功版本。不得清空任务表。
 
-## 发布观察
+## 容量与诊断
 
-- 检查 API 5xx、429、p50/p95 和 SSE 中断率。
-- 检查 LangGraph checkpoint 暂停、恢复和失败情况。
-- 检查 RAG 空结果、引用正确性和跨用户隔离。
-- 检查 Mem0 召回、删除同步、超时和 Outbox 堆积。
-- 检查 LLM、Embedding、Reranker 的调用量、token 和费用。
+```bash
+.venv/bin/python scripts/architecture_health.py --processes 1 --reserve 10 \
+  --restore-receipt "$RECEIPT" --max-backup-hours 24
+```
 
-## 故障恢复
+- 脚本只读。收到告警时退出非零。回执来自隔离恢复命令，要核对环境、批次和备份时间。无回执、过期和未来日期都不算可用。`failed_indexes` 和 `outdated` 是排查计数，不能只看退出码。
+- 数据库连接余量按最大连接数减去系统预留、人工预留、当前客户端和各进程池上限保守估算。默认单进程池 10 加溢出 20。单独核算草稿分章锁、迁移、其他客户端及额外保留连接，避免与已计入的连接重复预算。`headroom < 0` 时先降进程数和并发，再复测。当前保持单进程，尚无后台拆分可降低保存延迟的对照证据。
+- `dead`、`anomalous`、`compensation`、`delayed` 分别检查终止任务、异常领取、记忆补偿和等待超过 600 秒的任务。核实心跳与行锁，先查外部副作用。附件仍有引用时保留原对象。不要直接重置锁和尝试数。
+- API 每 60 秒在内部日志写入 `runtime_metrics`。请求与领域耗时按各进程最近最多 2,000 条样本计算，计数和峰值内存从进程启动累计。先看 `database.acquire`，再看 `provider.chat`、`agent.first_response`、检索各通道和 BM25 构建。将冷启动、模型首字与常规 API 分开分析。命令行进程无法代读运行中 API 的内存缓存，缓存数量以服务日志为准。
+- 核对单账号 A → B → A、首次设置并发、离线冲突、下载和历史恢复、记忆关闭、聊天停止、草稿和修改预览。索引未追上时只允许当前正文或提示重试。丢写、越权、错引、附件校验失败或已删除事实重现时立即停用受影响能力。
 
-新框架故障时返回受控错误，不会静默切换到旧流程。
+## 共享域名切换和回退
 
-1. 暂停新写入或将服务切为维护状态。
-2. 保留日志、trace、checkpoint、Outbox 和 IndexJob 现场。
-3. 修复配置或外部 Provider 后重新执行健康检查和专项测试。
-4. 如需紧急恢复服务，部署上一个已验证的镜像版本。
-5. 只有数据库结构或数据损坏时才使用备份恢复；普通 AI 故障不要回滚数据库。
+公网 `/noteflow/` 由宿主 Nginx 的独立静态目录提供，`/noteflow/api/` 转发到知流容器的 `/api/`。先从内部检查候选 API 健康、未登录访问和 SSE，再切换对应静态目录。保留旧目录、代理配置和镜像，检查资源版本和同域其他站点。切换后立即、15 分钟、60 分钟复查错误率、任务和容量。
+
+尚未恢复写入时，只有验证过兼容性的版本才可接回原库。开放写入后先停写并保全增量，优先单独撤回前端、缓存或处理器，继续保留修订校验与记忆映射。必须恢复旧结构时在空库和空卷中还原同批备份、转换增量并对账。禁止用降级迁移删列、就地覆盖数据库或仅回退外部记忆库。
