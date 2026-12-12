@@ -132,3 +132,65 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         async with S() as s:
             self.assertEqual((await s.get(NoteIndexJob, job_id)).status, 'cancelled')
         await self.check_result()
+
+    async def test_return_after_failure(self):
+        await self.create()
+        async with S.begin() as s:
+            for row in await s.scalars(select(NoteIndexJob).filter_by(note_id=self.key)):
+                row.status = "failed"
+        await self.save(content=B)
+        await self.drain()
+        await self.save(content=A, expectedContentHash=content_hash(B))
+        await self.check_result()
+
+    async def test_embedding_inputs_and_rebuild_budget(self):
+        import sys
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.models.db import RagEmbedding
+        from app.services.embeddings import EmbeddingBatchResult
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "scripts"), *sys.path]):
+            from reconcile_note_indexes import reconcile
+
+        texts = []
+
+        async def embed(values):
+            texts.extend(values)
+            dim = cfg.EMBEDDING_DIMENSIONS
+            return EmbeddingBatchResult([[0.1] * dim for _ in values], "stub", cfg.EMBEDDING_MODEL, dim)
+
+        def args(folder):
+            return SimpleNamespace(user_id=self.user.id, batch_size=1, after_note_id="", max_notes=2,
+                                   apply=True, cursor_file=Path(folder) / "cursor", max_embedding_tokens=0)
+
+        with (patch.multiple(cfg, EMBEDDING_PROVIDER="stub", EMBEDDING_API_KEY="synthetic",
+                             EMBEDDING_FAIL_INDEX_ON_ERROR=False),
+              patch("app.services.embedding_index.embed_texts", side_effect=embed) as provider,
+              TemporaryDirectory() as folder):
+            await self.create()
+            await self.drain()
+            texts.clear()
+            await self.save(title="ORCHID")
+            await self.drain()
+            self.assertTrue(any("ORCHID" in text for text in texts))
+            texts.clear()
+            await self.save(tags=["MINT"])
+            await self.drain()
+            self.assertTrue(any("MINT" in text for text in texts))
+            provider.side_effect = TimeoutError()
+            await self.save(content=B)
+            await self.drain()
+            async with S() as s:
+                self.assertTrue(await s.scalar(select(RagEmbedding.id).filter_by(note_id=self.key, status="failed")))
+            config = args(folder)
+            limited = await reconcile(config)
+            self.assertEqual((limited["queued"], limited["paused"]), (0, 1))
+            config.max_embedding_tokens = 10000
+            provider.side_effect = embed
+            self.assertEqual((await reconcile(config))["queued"], 2)
+            await self.drain()
+            self.assertEqual((await reconcile(config))["queued"], 0)
+            with patch.object(cfg, "EMBEDDING_MODEL", "new-model"):
+                self.assertEqual((await reconcile(config))["queued"], 2)
+                await self.drain()
+                self.assertEqual((await reconcile(config))["queued"], 0)

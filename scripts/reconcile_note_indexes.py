@@ -13,7 +13,7 @@ from sqlalchemy import select
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 from app.config import cfg
 from app.database import AsyncSessionLocal, engine
-from app.models.db import Note, NoteIndexJob, RagEmbedding, RagIndexState
+from app.models.db import Note, NoteChunk, NoteEmbedding, NoteIndexJob, RagEmbedding, RagIndexState, RagNode
 from app.services.embeddings import embedding_enabled
 from app.services.markdown_index import legacy_embedding_inputs, parse_markdown_sections
 from app.rag.pipeline.indexer import parse_index_nodes, rag_embedding_inputs
@@ -76,12 +76,36 @@ async def reconcile(args):
                     if (not state or state.published_revision != note.search_revision or
                             state.published_profile != profile(True) or state.status != 'indexed'):
                         required.add('rag')
-                    if await s.scalar(select(RagEmbedding.id).where(
-                            RagEmbedding.note_id == note.id, RagEmbedding.user_id == note.user_id,
-                            RagEmbedding.embedding_model == cfg.EMBEDDING_MODEL,
-                            RagEmbedding.input_hash.is_(None) | (RagEmbedding.status == 'failed')).limit(1)):
+                    if embedding_enabled() and await s.scalar(
+                        select(RagNode.id).outerjoin(RagEmbedding, (
+                            (RagEmbedding.node_id == RagNode.id) &
+                            (RagEmbedding.note_id == note.id) & (RagEmbedding.user_id == note.user_id) &
+                            (RagEmbedding.provider == cfg.EMBEDDING_PROVIDER) &
+                            (RagEmbedding.embedding_model == cfg.EMBEDDING_MODEL) &
+                            (RagEmbedding.embedding_dim == cfg.EMBEDDING_DIMENSIONS)
+                        )).where(
+                            RagNode.note_id == note.id, RagNode.user_id == note.user_id, RagNode.active.is_(True),
+                            RagEmbedding.input_hash.is_(None) | (RagEmbedding.status != 'indexed') |
+                            RagEmbedding.embedding.is_(None),
+                        ).limit(1)
+                    ):
                         counts['incompleteVectors'] += 1
                         required.add('rag')
+                    if embedding_enabled() and await s.scalar(
+                        select(NoteChunk.id).where(
+                            NoteChunk.note_id == note.id, NoteChunk.user_id == note.user_id,
+                            ~select(NoteEmbedding.id).where(
+                                NoteEmbedding.chunk_id == NoteChunk.id,
+                                NoteEmbedding.note_id == note.id, NoteEmbedding.user_id == note.user_id,
+                                NoteEmbedding.provider == cfg.EMBEDDING_PROVIDER,
+                                NoteEmbedding.embedding_model == cfg.EMBEDDING_MODEL,
+                                NoteEmbedding.embedding_dim == cfg.EMBEDDING_DIMENSIONS,
+                                NoteEmbedding.status == 'indexed', NoteEmbedding.embedding.is_not(None),
+                            ).exists(),
+                        ).limit(1)
+                    ):
+                        counts['incompleteSectionVectors'] += 1
+                        required.add('sections')
                 missing = sorted(required - active)
                 estimate = budget(note, missing)
                 if args.apply and counts['tokens'] + estimate > args.max_embedding_tokens:
