@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import socket
@@ -34,11 +35,17 @@ async def lifespan(app: FastAPI):
     await start_draft_worker()
     await start_outbox_worker()
     logger.info("NoteFlow API started")
-    yield
-    await stop_outbox_worker()
-    await stop_draft_worker()
-    await stop_index_worker()
-    await bm25_cache.shutdown()
+    from app.services.observability import report_runtime_metrics
+    reporter = asyncio.create_task(report_runtime_metrics(), name="runtime-metrics")
+    try:
+        yield
+    finally:
+        reporter.cancel()
+        await asyncio.gather(reporter, return_exceptions=True)
+        await stop_outbox_worker()
+        await stop_draft_worker()
+        await stop_index_worker()
+        await bm25_cache.shutdown()
 
 
 app = FastAPI(

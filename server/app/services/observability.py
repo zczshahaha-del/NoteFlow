@@ -143,6 +143,35 @@ def metrics_snapshot() -> dict[str, Any]:
     }
 
 
+def log_runtime_metrics():
+    """Emit only a fixed set of process counters, never raw request paths."""
+    from app.database import engine
+    from app.rag.pipeline import bm25_cache
+
+    data = metrics_snapshot()
+    names = ("api.request", "database.acquire", "bm25.build", "retrieval.title",
+             "retrieval.bm25", "retrieval.vector", "retrieval.literal", "timeout.bm25",
+             "timeout.vector", "timeout.literal", "agent.first_token", "provider.chat",
+             "provider.completion", "provider.embedding", "outbox.dispatch")
+    domains = {key.replace("first_token", "first_response"): data["domains"][key]
+               for key in names if key in data["domains"]}
+    routes = {name: data["routes"][name] for name in ("GET /api/health", "GET /api/notes", "GET /health", "GET /notes")
+              if name in data["routes"]}
+    structured_log(logger, logging.INFO, "runtime_metrics", domains=domains, routes=routes,
+                   peakMiB=data["peakMiB"], checkedOut=engine.pool.checkedout(),
+                   bm25Building=len(bm25_cache.building), bm25Cached=len(bm25_cache.cache))
+
+
+async def report_runtime_metrics():
+    import asyncio
+    while True:
+        await asyncio.sleep(60)
+        try:
+            log_runtime_metrics()
+        except Exception:
+            logger.exception("Cannot report runtime metrics")
+
+
 def install_observability(app: FastAPI) -> None:
     @app.middleware("http")
     async def observe_request(request: Request, call_next):
@@ -163,7 +192,7 @@ def install_observability(app: FastAPI) -> None:
                 raise
 
         duration_ms = (time.perf_counter() - started) * 1000
-        route = getattr(request.scope.get("route"), "path", request.url.path)
+        route = getattr(request.scope.get("route"), "path", "unmatched")
         route_key = f"{request.method} {route}"
         _request_counts[route_key] += 1
         _status_counts[str(response.status_code)] += 1
