@@ -518,7 +518,9 @@ async def retrieve_candidates(
             return await _run_channel("literal", lambda: literal_retrieve(
                 user_id, query_plan, note_id, candidate_limit))
 
-        deadline = asyncio.get_running_loop().time() + cfg.RAG_CHANNEL_TIMEOUT_MS / 1000
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        deadline = started + cfg.RAG_CHANNEL_TIMEOUT_MS / 1000
         warm = bm25_cache.cache.get((user_id, note_id))
         pending = None
         if not warm or warm.expires_at <= time.monotonic():
@@ -534,7 +536,9 @@ async def retrieve_candidates(
                     supplemental.append(await (pending or probe()))
             return result
         except asyncio.TimeoutError:
-            supplemental.append(("literal", [], {"status": "timeout", "count": 0}))
+            supplemental.append(("literal", [], {
+                "status": "timeout", "count": 0, "durationMs": round((clock() - started) * 1000, 2),
+            }))
             return result
         finally:
             if pending and not pending.done():

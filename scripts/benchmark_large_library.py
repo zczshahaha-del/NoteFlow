@@ -24,7 +24,6 @@ from app.models.db import Note, RagIndexState, RagNode, User
 from app.rag.pipeline import retrieval, bm25_cache
 from app.services.note_indexing import profile
 import resource
-from app.services.note_library import understand_note_query
 
 
 def _stats(samples: list[float]) -> dict:
@@ -79,6 +78,7 @@ async def benchmark(count: int, repeats: int, overflow="") -> dict:
         with patch.dict(app.dependency_overrides, {get_current_user: lambda: user}):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://bench") as client:
                 for name, url, includes_content in (
+                    ("firstPage", "/api/notes?scope=active&limit=200&includeContent=false", False),
                     ("metadataList", "/api/notes?includeDeleted=true&includeContent=false", False),
                     ("legacyFullList", "/api/notes?includeDeleted=true", True),
                 ):
@@ -89,7 +89,7 @@ async def benchmark(count: int, repeats: int, overflow="") -> dict:
                         latencies.append((time.perf_counter() - start) * 1000)
                         response.raise_for_status()
                     rows = response.json()["notes"]
-                    assert len(rows) == count and all(("content" in r) == includes_content for r in rows)
+                    assert len(rows) == (min(count, 200) if name == "firstPage" else count) and all(("content" in r) == includes_content for r in rows)
                     result[name] = {**_stats(latencies), "responseBytes": len(response.content)}
                 detail = await client.get(f"/api/notes/{target_id}")
                 assert marker in detail.json()["note"]["content"]
@@ -111,6 +111,7 @@ async def benchmark(count: int, repeats: int, overflow="") -> dict:
         result.update(overflow=overflow, ragChunks=count*3 + int(overflow == "nodes"))
         cold = await asyncio.gather(*(query(i) for i in range(12)))
         result["cold"] = _stats([ms for ms, _ in cold])
+        result["firstCompletedMs"] = round(min(ms for ms, _ in cold), 2)
         result["coldHits"] = sum(bool(r.candidates and r.candidates[0].note_id == target_id) for _, r in cold)
         result["coldTimeouts"] = sum(r.trace["channels"]["bm25"]["status"] == "timeout" for _, r in cold)
         if bm25_cache.building:
