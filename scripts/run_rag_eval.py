@@ -77,6 +77,11 @@ async def main_async(with_embeddings: bool) -> int:
     from app.config import cfg
     from app.database import AsyncSessionLocal, engine
     from app.models.db import Note, User
+    from app.services.markdown_index import create_index_job, run_index_job
+    from app.services.note_library import hybrid_search_notes
+    from app.rag.pipeline.context import build_context
+    from app.rag.pipeline.reranker import rerank_with_fallback
+    from app.rag.pipeline.retrieval import current_candidates
     from app.rag.pipeline.indexer import create_rag_index_job, run_rag_index_job
     from app.rag.pipeline.retrieval import candidate_to_library_source, retrieve_candidates
     from app.rag.evaluation import RagEvalCase, evaluate_rag_sources, summarize_rag_eval_results
@@ -119,6 +124,10 @@ async def main_async(with_embeddings: bool) -> int:
                 if item.get("deleted"):
                     continue
                 note = notes[item["key"]]
+                section_job = await create_index_job(session, note)
+                await run_index_job(session, note, section_job)
+                if section_job.status != "success":
+                    raise RuntimeError("section indexing failed")
                 job = await create_rag_index_job(session, note)
                 await run_rag_index_job(session, note, job)
                 if job.status != "success":
@@ -149,6 +158,17 @@ async def main_async(with_embeddings: bool) -> int:
                 evaluation["expectNoResults"] = bool(case.get("expectNoResults"))
                 evaluation["securityCritical"] = bool(case.get("securityCritical"))
                 evaluation["forbiddenHits"] = sum(1 for source in sources if source.note_id in forbidden)
+                owner = owner_ids[case["owner"]]
+                async with AsyncSessionLocal() as s:
+                    legacy = await hybrid_search_notes(s, owner, case["query"])
+                ranked, _ = await rerank_with_fallback(case["query"], retrieval.candidates, limit=8)
+                citations = build_context(case["query"], await current_candidates(owner, ranked)).citations
+                layers = {"sections": [r.note_id for r in legacy],
+                          "candidates": [r.note_id for r in retrieval.candidates],
+                          "citations": [r.note_id for r in citations]}
+                evaluation["layers"] = layers
+                evaluation["forbiddenHits"] = len(forbidden.intersection(
+                    key for values in layers.values() for key in values))
                 evaluation["retrievalTrace"] = retrieval.trace
                 evaluated.append(evaluation)
             pass_results[pass_name] = evaluated
@@ -195,6 +215,7 @@ async def main_async(with_embeddings: bool) -> int:
                 }
                 for key, values in latencies.items()
             },
+            "coldResults": pass_results["cold"],
             "results": results,
         }
         REPORT_JSON.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

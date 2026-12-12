@@ -470,7 +470,10 @@ async def _run_channel(
 
 async def literal_retrieve(user_id, plan, note_id, limit):
     from sqlalchemy import or_
-    terms = sorted({word for word in plan.terms if len(word) >= 2}, key=len, reverse=True)[:5]
+    # Keep the original phrase when the planner splits an interrogative suffix.
+    phrase = re.sub(r"(怎么办|怎么做|是什么|如何处理|有哪些)[？?。]*$", "", plan.normalized_query)
+    terms = sorted({word for word in [phrase, *plan.terms] if len(word) >= 2},
+                   key=lambda word: (-len(word), word))[:5]
     if not terms:
         return []
     stmt = (select(RagNode, Note.title, Note.search_revision)
@@ -509,17 +512,38 @@ async def retrieve_candidates(
     async def channel(name, callback):
         if name != "bm25":
             return await _run_channel(name, callback)
-        started = time.monotonic()
-        budget = cfg.RAG_CHANNEL_TIMEOUT_MS / 1000
-        try:
-            return await asyncio.wait_for(_run_channel(name, callback), budget * 0.8)
-        except asyncio.TimeoutError:
-            pass
-        return name, [], {"status": "timeout", "count": 0,
-                          "durationMs": round((time.monotonic() - started) * 1000, 2)}
+        # Start a bounded SQL probe while waiting for cold tokenization. It has
+        # the same deadline as BM25 and never becomes part of a warm ranking.
+        async def probe():
+            return await _run_channel("literal", lambda: literal_retrieve(
+                user_id, query_plan, note_id, candidate_limit))
 
-    started = time.monotonic()
+        deadline = asyncio.get_running_loop().time() + cfg.RAG_CHANNEL_TIMEOUT_MS / 1000
+        warm = bm25_cache.cache.get((user_id, note_id))
+        pending = None
+        if not warm or warm.expires_at <= time.monotonic():
+            pending = asyncio.create_task(probe())
+        try:
+            result = await _run_channel(name, callback)
+            if result[2].get("status") != "timeout" and result[2].get("error") != "TooLarge":
+                return result
+            if pending and pending.done():
+                supplemental.append(pending.result())
+            else:
+                async with asyncio.timeout_at(deadline):
+                    supplemental.append(await (pending or probe()))
+            return result
+        except asyncio.TimeoutError:
+            supplemental.append(("literal", [], {"status": "timeout", "count": 0}))
+            return result
+        finally:
+            if pending and not pending.done():
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+
+    supplemental = []
     results = await asyncio.gather(*(channel(name, callback) for name, callback in callbacks))
+    results.extend(supplemental)
     channels = {name: candidates for name, candidates, _trace in results}
     channel_trace = {name: trace for name, _candidates, trace in results}
     from app.services.observability import record_metric
@@ -528,16 +552,6 @@ async def retrieve_candidates(
         if trace["status"] == "timeout":
             record_metric("timeout", name)
     fused = weighted_rrf(channels, limit=candidate_limit)
-    bm = channel_trace.get("bm25", {})
-    if bm.get("status") == "timeout" or bm.get("error") == "TooLarge":
-        remaining = cfg.RAG_CHANNEL_TIMEOUT_MS / 1000 - (time.monotonic() - started)
-        try:
-            _, literal, trace = await asyncio.wait_for(_run_channel(
-                "literal", lambda: literal_retrieve(user_id, query_plan, note_id, candidate_limit)), remaining)
-            channel_trace["literal"] = trace
-            fused = weighted_rrf({**channels, "literal": literal}, limit=candidate_limit)
-        except asyncio.TimeoutError:
-            channel_trace["literal"] = {"status": "timeout", "count": 0}
     return RetrievalResult(
         query_plan=query_plan,
         candidates=fused,
