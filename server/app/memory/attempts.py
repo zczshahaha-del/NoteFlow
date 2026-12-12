@@ -88,24 +88,38 @@ async def retain(claim):
             source.status, item.payload = "skipped", {}
             await repo.succeed(claim)
             return
-        if source.metadata_json.get("dialogue"):
-            return False
         if await s.scalar(select(Attempt.id).filter_by(user_id=owner).where(
                 Attempt.status.in_(("prepared", "executing")))):
             item.status, item.attempts = "memory_pending", item.attempts - 1
             item.locked_by = item.locked_at = item.heartbeat_at = None
             item.available_at = datetime.utcnow() + timedelta(seconds=2)
             return
-        affected = [source.id]
+        from app.memory.resolution import input_segment
+        segment = None
+        version_snapshot = versions(rows, rows)
+        if source.metadata_json.get("dialogue"):
+            # The segment resolver marks consumed origins. Keep all edits detached
+            # until the final account/claim check, including empty segments.
+            with s.no_autoflush:
+                segment = await input_segment(s, source, item.payload["content"], state)
+        affected = [key for key, value in rows.items() if key == source.id or value.status == "empty"]
+        for value in rows.values():
+            s.expunge(value)
+        expected = {k: v for k, v in version_snapshot.items() if v[0] != "queued" or k in affected}
         attempt = Attempt(id=random_id(), user_id=owner, engine=source.engine, status="executing",
                           outbox_id=item.id, locked_by=item.locked_by, locked_at=item.locked_at,
-                          source_ids=affected, external_ids={}, expected_versions=versions(rows, affected))
+                          source_ids=affected, external_ids={}, expected_versions=expected)
         s.add(attempt)
     published = {key: row for key, row in rows.items() if row.status == "stored"}
     docs = AttemptDocuments(attempt, published)
     gateway = MemoryGateway(docs.provider)
     gateway.engine = docs
-    await gateway.retain_source(item, source, state, published)
+    children = []
+    if segment is None:
+        await gateway.retain_source(item, source, state, published)
+    else:
+        from app.memory.resolution import resolve_segment
+        await resolve_segment(gateway, item, source, state, segment, children.append, published=published)
 
     async with Session.begin() as s:
         current = await s.scalar(select(Job).where(*owns(claim)).with_for_update())
@@ -122,9 +136,14 @@ async def retain(claim):
             await repo.abandon(claim)
             await repo.fail(claim, code="MEMORY_CHANGED", message="Account or evidence changed")
             return
-        result = latest[source.id]
-        result.status, result.metadata_json = source.status, source.metadata_json
-        result.engine_document_id = docs.ids.get(source.id)
+        for key in set(published).union(affected):
+            staged = rows[key]
+            result = latest[key]
+            result.status, result.metadata_json = staged.status, staged.metadata_json
+            result.engine_document_id = docs.ids.get(key)
+        for child in children:
+            child.engine_document_id = docs.ids[child.id]
+            s.add(child)
         row.status = "published"
         current.payload = {}
         if not await repo.succeed(claim):

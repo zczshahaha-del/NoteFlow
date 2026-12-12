@@ -41,8 +41,7 @@ async def _dispatch(claim):
         return await cleanup(claim)
     if claim.topic == "memory.retain.requested":
         from app.memory.attempts import retain
-        if await retain(claim) is not False:
-            return
+        return await retain(claim)
     async with AsyncSessionLocal.begin() as session:
         item = await session.scalar(select(type(claim)).where(*owns(claim)))
         if not item:

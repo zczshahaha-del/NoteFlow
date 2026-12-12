@@ -152,8 +152,9 @@ async def input_segment(session, source, text, state):
     return anchors, deleted_fields
 
 
-async def prior_facts(gateway, session, owner, query):
-    sources = await gateway.sources(session, owner)
+async def prior_facts(gateway, session, owner, query, *, sources=None):
+    if sources is None:
+        sources = await gateway.sources(session, owner)
     lookup = {}
     known = {}
     for old in sorted(sources.values(), key=lambda s: s.updated_at, reverse=True):
@@ -183,8 +184,13 @@ async def prior_facts(gateway, session, owner, query):
     evidence_ids = {mid for fact_id in known for mid in lookup[fact_id].metadata_json.get("contextIds", [])}
     evidence = {}
     if evidence_ids:
-        rows = (await session.scalars(select(ChatMessage).where(
-            ChatMessage.user_id == owner, ChatMessage.id.in_(evidence_ids)))).all()
+        query = select(ChatMessage).where(ChatMessage.user_id == owner, ChatMessage.id.in_(evidence_ids))
+        if session is None:
+            from app.database import AsyncSessionLocal
+            async with AsyncSessionLocal() as reader:
+                rows = (await reader.scalars(query)).all()
+        else:
+            rows = (await session.scalars(query)).all()
         evidence = {r.id: {"role": r.role, "text": r.text[:300]} for r in rows
                     if classify_memory_content(r.text[:300]).sensitivity == "normal"}
 
@@ -198,7 +204,12 @@ async def prior_facts(gateway, session, owner, query):
 
 
 async def organize(gateway, session, item, source, state):
-    anchors, deleted_fields = await input_segment(session, source, item.payload["content"], state)
+    segment = await input_segment(session, source, item.payload["content"], state)
+    await resolve_segment(gateway, item, source, state, segment, session.add, session=session)
+
+
+async def resolve_segment(gateway, item, source, state, segment, add, *, session=None, published=None):
+    anchors, deleted_fields = segment
     if not anchors:
         item.payload = {}
         return
@@ -206,7 +217,7 @@ async def organize(gateway, session, item, source, state):
     messages = [{"id": origin.id, "text": message} for origin, message, _, _ in segments]
     context = {entry["id"]: entry for _, _, entries, _ in segments for entry in entries}
     query = "\n".join(message["text"] for message in messages)[-3000:]
-    known, lookup = await prior_facts(gateway, session, source.user_id, query)
+    known, lookup = await prior_facts(gateway, session, source.user_id, query, sources=published)
     mission = effective_mission(state)
     changes = await resolve(messages if len(messages) > 1 else messages[0]["text"],
                             list(context.values()), list(known.values()), mission)
@@ -276,7 +287,7 @@ async def organize(gateway, session, item, source, state):
                     "hiddenIds": [f.id for f in facts[1:]], "turn": origin.id,
                     "group": group, "predecessors": predecessors,
                     "evidence": change.evidence, "contextIds": change.contextIds})
-            session.add(child)
+            add(child)
             saved[origin.id].append(key)
         for fact_id, old in targets:
             old_meta = dict(old.metadata_json or {})

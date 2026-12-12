@@ -129,3 +129,39 @@ class ArchitectureDB(unittest.IsolatedAsyncioTestCase):
             async with S() as s:
                 self.assertNotEqual((await s.get(MemorySource, src.id)).status, "stored")
                 self.assertEqual(await s.scalar(select(MemoryWriteAttempt.status).filter_by(user_id=uid)), "cleaned")
+
+    async def test_dialogue_documents(self):
+        from unittest.mock import patch
+        from app.config import cfg
+        from app.memory.gateway import MemoryGateway
+        from app.memory.resolution import Change
+        from app.models.db import MemorySource
+        from app.providers.memory_registry import MEMORY_ENGINES
+        from app.workers.outbox_worker import _process_one
+        from tests.test_memory_engine_boundary import ReferenceEngine
+        uid = await self.owner()
+        provider = ReferenceEngine()
+        change = Change(content="常住宁波", key="profile.city", type="personal_info", label="城市",
+                        value="宁波", evidence="我现在住宁波")
+
+        async def resolve(*args):
+            self.assertEqual(engine.pool.checkedout(), 0)
+            return [change]
+
+        with patch.dict(MEMORY_ENGINES, {"reference": lambda: provider}), patch.object(cfg, "MEMORY_ENGINE", "reference"), patch("app.memory.resolution.resolve", resolve):
+            gateway = MemoryGateway(provider)
+            async with S.begin() as s:
+                src = await gateway.enqueue_source(s, uid, "我现在住宁波", source_key="case", state={},
+                                                   metadata={"dialogue": True}, trace_id=None)
+            self.assertTrue(await _process_one())
+            async with S() as s:
+                self.assertEqual((await s.get(MemorySource, src.id)).status, "organized")
+                child = await s.scalar(select(MemorySource).filter_by(user_id=uid, status="stored"))
+                self.assertTrue(child.engine_document_id)
+                self.assertNotEqual(child.engine_document_id, child.id)
+            facts = await gateway.read(uid)
+            self.assertEqual([f.source_ref for f in facts], [child.id])
+            await gateway.delete(uid, facts[0].id)
+            self.assertTrue(await _process_one())
+            self.assertEqual(await gateway.read(uid), [])
+            self.assertEqual(await provider.list(uid), [])
