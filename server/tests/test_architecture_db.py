@@ -291,3 +291,15 @@ class ArchitectureDB(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(snapshot["oldest_seconds"], 700)
         self.assertIn("delayed", snapshot["alerts"])
         self.assertIn("capacity", snapshot["alerts"])
+
+    async def test_library_join_setting_is_transaction_local(self):
+        from sqlalchemy import text
+        from app.rag.pipeline.retrieval import _search_session
+
+        async def strategy(note_id):
+            async with _search_session(note_id) as s:
+                return await s.scalar(text("SHOW enable_nestloop"))
+
+        initial = await strategy("one")
+        self.assertEqual(await strategy(None), "off")
+        self.assertEqual(await strategy("one"), initial)

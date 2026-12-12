@@ -4,12 +4,13 @@ import asyncio
 import math
 import re
 import time
-from app.rag.pipeline import bm25_cache
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable
 
 from sqlalchemy import select, text
 
+from app.rag.pipeline import bm25_cache
 from app.config import cfg
 from app.services.note_indexing import profile
 from app.database import AsyncSessionLocal
@@ -111,8 +112,19 @@ async def current_candidates(user_id, candidates):
     return [c for c in candidates if (c.note_id, c.revision, c.source_version) in current]
 
 
-async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[RetrievalCandidate]:
+@asynccontextmanager
+async def _search_session(note_id):
     async with AsyncSessionLocal() as session:
+        # After an import PostgreSQL can estimate one row for a new owner
+        # and scan all their notes again for every node. Prefer a hash or
+        # merge join only for these library scans. SET LOCAL ends at rollback.
+        if note_id is None and session.get_bind().dialect.name == "postgresql":
+            await session.execute(text("SET LOCAL enable_nestloop = off"))
+        yield session
+
+
+async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[RetrievalCandidate]:
+    async with _search_session(note_id) as session:
         stmt = (
             select(RagNode, Note.title, Note.search_revision)
             .join(Note, Note.id == RagNode.note_id)
@@ -190,7 +202,7 @@ async def title_retrieve(
         ORDER BY raw_score DESC, n.updated_at DESC, node.node_index ASC
         LIMIT :limit
     """
-    async with AsyncSessionLocal() as session:
+    async with _search_session(note_id) as session:
         params["profile"] = profile(True)
         rows = (await session.execute(text(sql), params)).mappings().all()
     return [
@@ -261,7 +273,7 @@ async def _corpus_revision(user_id: str, note_id: str | None) -> tuple:
     )
     if note_id:
         query = query.where(Note.id == note_id)
-    async with AsyncSessionLocal() as session:
+    async with _search_session(note_id) as session:
         return tuple((await session.execute(query)).all())
 
 
@@ -312,7 +324,7 @@ async def _get_corpus(user_id: str, note_id: str | None) -> _Bm25Corpus:
         if note_id:
             stmt = stmt.where(Note.id == note_id)
         subset = stmt.limit(6001).subquery()
-        async with AsyncSessionLocal() as session:
+        async with _search_session(note_id) as session:
             total, chars = (await session.execute(select(func.count(), func.sum(subset.c.chars)))).one()
         if total > 6000 or (chars or 0) > 4_000_000:
             raise bm25_cache.TooLarge()
@@ -486,7 +498,7 @@ async def literal_retrieve(user_id, plan, note_id, limit):
             .limit(limit))
     if note_id:
         stmt = stmt.where(Note.id == note_id)
-    async with AsyncSessionLocal() as session:
+    async with _search_session(note_id) as session:
         rows = (await session.execute(stmt)).all()
     return [RetrievalCandidate(node.id, node.note_id, title, node.section_key, list(node.section_path or []),
             node.content, node.content_hash, node.source_version, revision=revision, channels=["literal"],
