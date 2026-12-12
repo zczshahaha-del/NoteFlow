@@ -1,6 +1,10 @@
 from __future__ import annotations
 
 import argparse
+import os
+import tempfile
+import uuid
+from backup_integrity import inventory, verify_tree
 import hashlib
 import json
 import subprocess
@@ -31,12 +35,34 @@ def _run(command: list[str], *, binary: bool = False, input_data=None):
     )
 
 
-def create_backup(output_dir: Path, *, container: str, database: str, user: str, hindsight_container: str | None = "auto") -> dict:
-    if hindsight_container == "auto":
-        probe = subprocess.run(["docker", "container", "inspect", "noteflow-hindsight"], capture_output=True)
-        hindsight_container = "noteflow-hindsight" if probe.returncode == 0 else None
-    output_dir.mkdir(parents=True, exist_ok=False)
-    output_dir.chmod(0o700)
+def create_backup(output_dir: Path, *, container, database, user, attachment_root, memory_engine,
+                  hindsight_container=None):
+    from restore_noteflow import verify_backup
+    root = Path(attachment_root).resolve(strict=True)
+    configured = os.getenv("ATTACHMENT_STORAGE_ROOT")
+    if configured and Path(configured).resolve() != root:
+        raise ValueError("attachment source does not match configuration")
+    if output_dir.exists() or root in output_dir.resolve().parents:
+        raise ValueError("choose a new backup location outside the source")
+    info = inventory(container, user, database)
+    if memory_engine not in ("hindsight", "local", "legacy", "mem0"):
+        raise ValueError("unknown memory engine")
+    if (memory_engine == "hindsight" or info["paired"]) and not hindsight_container:
+        raise ValueError("paired Hindsight database required")
+    verify_tree(root, info["objects"])
+    output_dir.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output_dir.parent) as tmp:
+        stage = Path(tmp) / "backup"
+        stage.mkdir(mode=0o700)
+        _write(stage, container, database, user, root, memory_engine, hindsight_container, info)
+        manifest = verify_backup(stage)
+        if inventory(container, user, database) != info:
+            raise ValueError("source changed during backup")
+        stage.rename(output_dir)
+    return manifest
+
+
+def _write(output_dir, container, database, user, attachment_root, memory_engine, hindsight_container, info):
     dump_path = output_dir / "noteflow-postgres.dump"
     dump = _run(
         ["docker", "exec", container, "pg_dump", "-U", user, "-d", database, "-Fc", "--no-owner"],
@@ -44,11 +70,13 @@ def create_backup(output_dir: Path, *, container: str, database: str, user: str,
     )
     dump_path.write_bytes(dump.stdout)
 
-    attachment_root = ROOT / "server" / "data" / "attachments"
+    listing = output_dir / "attachments.json"
+    listing.write_text(json.dumps(info["objects"]))
+    keys = {obj["key"] for obj in info["objects"]}
     attachment_path = output_dir / "attachments.tar.gz"
     with tarfile.open(attachment_path, "w:gz") as archive:
-        if attachment_root.exists():
-            archive.add(attachment_root, arcname="attachments")
+        for key in sorted(keys):
+            archive.add(attachment_root / key, arcname="attachments/" + key, recursive=False)
 
     config_path = output_dir / "config-schema.json"
     config_files = [ROOT / ".env.example", ROOT / "server" / ".env.example"]
@@ -67,7 +95,7 @@ def create_backup(output_dir: Path, *, container: str, database: str, user: str,
         )
     config_path.write_text(json.dumps(config_schema, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
-    files = [dump_path, attachment_path, config_path]
+    files = [dump_path, attachment_path, config_path, listing]
     if hindsight_container:
         from hindsight_db import hindsight_db
         memory_dump = output_dir / "hindsight-postgres.dump"
@@ -75,7 +103,11 @@ def create_backup(output_dir: Path, *, container: str, database: str, user: str,
         memory_dump.chmod(0o600)
         files.append(memory_dump)
     manifest = {
-        "version": 1,
+        "version": 2, "batch": uuid.uuid4().hex,
+        "application": _run(["git", "rev-parse", "HEAD"]).stdout.strip(),
+        "revision": info["revision"], "paired": bool(hindsight_container),
+        "unreferenced": sum(1 for f in attachment_root.rglob("*") if f.is_file()
+                            and str(f.relative_to(attachment_root)) not in keys),
         "createdAt": datetime.now(timezone.utc).isoformat(),
         "database": database,
         "container": container,
@@ -83,7 +115,7 @@ def create_backup(output_dir: Path, *, container: str, database: str, user: str,
             {"name": path.name, "bytes": path.stat().st_size, "sha256": _sha256(path)} for path in files
         ],
         "containsRuntimeSecrets": False,
-        "memoryEngine": "hindsight" if hindsight_container else "legacy",
+        "memoryEngine": memory_engine,
         "consistency": "Run while NoteFlow API/workers are stopped; restore both databases from the same backup.",
     }
     (output_dir / "manifest.json").write_text(
@@ -98,10 +130,12 @@ def main() -> int:
     parser.add_argument("--container", default="noteflow-postgres")
     parser.add_argument("--database", default="noteflow")
     parser.add_argument("--user", default="noteflow")
-    parser.add_argument("--hindsight-container", default="auto")
+    parser.add_argument("--hindsight-container")
+    parser.add_argument("--attachment-root", type=Path, required=True)
+    parser.add_argument("--memory-engine", required=True)
     args = parser.parse_args()
     manifest = create_backup(args.output.resolve(), container=args.container, database=args.database, user=args.user,
-                             hindsight_container=args.hindsight_container)
+                             hindsight_container=args.hindsight_container, attachment_root=args.attachment_root, memory_engine=args.memory_engine)
     print(json.dumps(manifest, ensure_ascii=False))
     return 0
 

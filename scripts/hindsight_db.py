@@ -14,7 +14,7 @@ if action=='backup':
  subprocess.run([base+'/pg_dump',*common,'-d',cfg['database'],'-Fc','--no-owner'],env=env,check=True)
 elif action=='restore':
  subprocess.run([base+'/createdb',*common,target],env=env,check=True)
- subprocess.run([base+'/pg_restore',*common,'-d',target,'--no-owner','--no-privileges'],env=env,check=True)
+ subprocess.run([base+'/pg_restore',*common,'-d',target,'--no-owner','--no-privileges','--single-transaction','--exit-on-error'],env=env,check=True)
 elif action=='inspect':
  subprocess.run([base+'/psql',*common,'-d',target,'-At','-c',"SELECT (SELECT count(*) FROM memory_units)+(SELECT count(*) FROM invalidated_memory_units); SELECT count(*) FROM banks; SELECT (SELECT count(*) FROM memory_units WHERE edited_at IS NOT NULL)+(SELECT count(*) FROM invalidated_memory_units WHERE edited_at IS NOT NULL); SELECT count(*) FROM invalidated_memory_units;"],env=env,check=True)
 elif action=='drop':

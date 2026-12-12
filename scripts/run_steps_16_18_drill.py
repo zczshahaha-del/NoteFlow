@@ -54,6 +54,9 @@ def main() -> int:
     parser.add_argument("--container", default="noteflow-postgres")
     parser.add_argument("--database", default="noteflow")
     parser.add_argument("--user", default="noteflow")
+    parser.add_argument("--attachment-root", required=True, type=Path)
+    parser.add_argument("--memory-engine", required=True)
+    parser.add_argument("--hindsight-container")
     parser.add_argument("--report-name", default="steps-16-18-resilience-drill")
     args = parser.parse_args()
     suffix = uuid.uuid4().hex[:10]
@@ -64,12 +67,14 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="noteflow-steps-16-18-") as temp:
         backup_dir = Path(temp) / "backup"
         try:
-            manifest = create_backup(backup_dir, container=args.container, database=args.database, user=args.user)
-            checks.append({"name": "backup", "passed": True, "detail": f"3 个备份对象，数据库 dump {manifest['files'][0]['bytes']} bytes"})
+            manifest = create_backup(backup_dir, container=args.container, database=args.database, user=args.user, attachment_root=args.attachment_root, memory_engine=args.memory_engine, hindsight_container=args.hindsight_container)
+            checks.append({"name": "backup", "passed": True, "detail": f"{len(manifest['files'])} 个备份对象，数据库 dump {manifest['files'][0]['bytes']} bytes"})
             verify_backup(backup_dir)
             checks.append({"name": "checksums", "passed": True, "detail": "数据库、附件、配置结构 SHA-256 全部匹配；未包含运行时密钥"})
             restore_database(
                 backup_dir, container=args.container, target_database=target, user=args.user, create=True,
+                attachment_target=Path(temp) / "attachments", hindsight_container=args.hindsight_container,
+                hindsight_target_database=target + "_memory",
             )
             source_counts = _psql(args.container, args.user, args.database, "SELECT (SELECT count(*) FROM notes)::text || ',' || (SELECT count(*) FROM user_memories)::text")
             restored_counts = _psql(args.container, args.user, target, "SELECT (SELECT count(*) FROM notes)::text || ',' || (SELECT count(*) FROM user_memories)::text")
@@ -80,7 +85,7 @@ def main() -> int:
             base = ["docker", "compose", "run", "--rm", "-T", "-e", f"DB_NAME={target}", "backend"]
             _run([*base, "alembic", "upgrade", "head"])
             head = _psql(args.container, args.user, target, "SELECT version_num FROM alembic_version")
-            if head != "20260717_0009":
+            if head != "20261213_0015":
                 raise RuntimeError(f"unexpected migration head: {head}")
             _run([*base, "alembic", "downgrade", "20260717_0008"])
             down = _psql(args.container, args.user, target, "SELECT version_num FROM alembic_version")
