@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
+from sqlalchemy import select
 import logging
 import os
 import socket
@@ -9,7 +11,7 @@ import uuid
 from app.config import cfg
 from app.database import AsyncSessionLocal
 from app.observability.context import structured_log, trace_scope
-from app.repositories.outbox import OutboxRepository
+from app.repositories.outbox import OutboxRepository, owns
 from app.services.outbox import dispatch_outbox
 from app.services.observability import record_metric
 
@@ -25,39 +27,57 @@ def notify_outbox_worker() -> None:
         _wake.set()
 
 
-async def _process_one() -> bool:
-    async with AsyncSessionLocal() as session:
-        async with session.begin():
-            item = await OutboxRepository(session).claim_one(worker_id=_worker_id, stale_seconds=cfg.OUTBOX_STALE_SECONDS)
-        if item is None:
-            return False
-        item_id, trace_id = item.id, item.trace_id or ""
+async def _heartbeat(item):
+    while True:
+        await asyncio.sleep(max(0.2, cfg.OUTBOX_STALE_SECONDS / 3))
+        async with AsyncSessionLocal.begin() as s:
+            if not await OutboxRepository(s).heartbeat(item):
+                return
 
-    with trace_scope(trace_id=trace_id, worker=_worker_id):
-        async with AsyncSessionLocal() as session:
-            async with session.begin():
-                item = await session.get(type(item), item_id, with_for_update=True)
-                if item is None or item.status not in {"processing", "memory_processing", "attachment_processing"} or item.locked_by != _worker_id:
-                    return True
-                repository = OutboxRepository(session)
-                try:
-                    await dispatch_outbox(session, item)
-                    await repository.succeed(item)
-                    record_metric("outbox", "dispatch")
-                    structured_log(logger, logging.INFO, "outbox_succeeded", outbox_id=item.id, topic=item.topic)
-                except Exception as exc:
-                    await repository.fail(item, code=type(exc).__name__, message=str(exc))
-                    record_metric("outbox", "dispatch", status="failed")
-                    structured_log(logger, logging.WARNING, "outbox_failed", outbox_id=item.id, topic=item.topic, error=str(exc))
+
+async def _dispatch(claim):
+    async with AsyncSessionLocal.begin() as session:
+        item = await session.scalar(select(type(claim)).where(*owns(claim)))
+        if not item:
+            return
+        await dispatch_outbox(session, item)
+        if not await OutboxRepository(session).succeed(claim):
+            raise RuntimeError("outbox lease lost")
+
+
+async def _process_one() -> bool:
+    async with AsyncSessionLocal.begin() as session:
+        item = await OutboxRepository(session).claim_one(worker_id=_worker_id, stale_seconds=cfg.OUTBOX_STALE_SECONDS)
+    if item is None:
+        return False
+    with trace_scope(trace_id=item.trace_id or "", worker=_worker_id):
+        task = asyncio.create_task(_heartbeat(item))
+        try:
+            await _dispatch(item)
+            record_metric("outbox", "dispatch")
+        except Exception as exc:
+            async with AsyncSessionLocal.begin() as session:
+                await OutboxRepository(session).fail(item, code=type(exc).__name__, message=type(exc).__name__)
+            record_metric("outbox", "dispatch", status="failed")
+            structured_log(logger, logging.WARNING, "outbox_failed", outbox_id=item.id,
+                           topic=item.topic, error=type(exc).__name__)
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await task
         return True
 
 
 async def _loop() -> None:
     assert _stop is not None and _wake is not None
     loop = asyncio.get_running_loop()
-    next_review_scan = 0.0
+    next_review_scan = next_expiry = 0.0
     while not _stop.is_set():
         try:
+            if loop.time() >= next_expiry:
+                async with AsyncSessionLocal.begin() as session:
+                    await OutboxRepository(session).expire(cfg.OUTBOX_STALE_SECONDS)
+                next_expiry = loop.time() + 30
             if loop.time() >= next_review_scan:
                 next_review_scan = loop.time() + 15
                 from app.providers.memory_registry import uses_legacy_index
