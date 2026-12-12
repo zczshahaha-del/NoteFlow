@@ -184,6 +184,9 @@ async def _publish_index(
             raise RuntimeError("index results must be prepared before publishing")
         elif rag:
             await rag_index.run_rag_index_job(session, note, job, prepared=prepared)
+            from sqlalchemy import event
+            from app.rag.pipeline import bm25_cache
+            event.listen(session.sync_session, "after_commit", lambda _: bm25_cache.invalidate(note.user_id), once=True)
         else:
             await markdown_index.run_index_job(session, note, job, prepared=prepared)
         return True

@@ -4,7 +4,7 @@ import asyncio
 import math
 import re
 import time
-from collections import OrderedDict
+from app.rag.pipeline import bm25_cache
 from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable
 
@@ -247,7 +247,7 @@ class _Bm25Corpus:
     index: Any
 
 
-_BM25_CORPORA: OrderedDict[tuple[str, str | None], _Bm25Corpus] = OrderedDict()
+_BM25_CORPORA = bm25_cache.cache
 
 
 async def _corpus_revision(user_id: str, note_id: str | None) -> tuple:
@@ -298,23 +298,27 @@ def _score_corpus(corpus: _Bm25Corpus, query_tokens: list[str]) -> list[float]:
 
 
 async def _get_corpus(user_id: str, note_id: str | None) -> _Bm25Corpus:
-    key = (user_id, note_id)
-    now = time.monotonic()
-    enabled = cfg.RAG_QUERY_CACHE_TTL_SECONDS > 0
-    revision = await _corpus_revision(user_id, note_id) if enabled else ()
-    cached = _BM25_CORPORA.get(key)
-    if enabled and cached is not None and cached.expires_at > now and cached.revision == revision:
-        _BM25_CORPORA.move_to_end(key)
-        return cached
-    _BM25_CORPORA.pop(key, None)
-    nodes = await _visible_nodes(user_id, note_id=note_id)
-    corpus = await asyncio.to_thread(_build_corpus, nodes, revision, now)
-    # Keep a bounded amount of document text per process.
-    if enabled and len(nodes) <= 6000 and sum(len(node.content) for node in nodes) <= 4_000_000:
-        _BM25_CORPORA[key] = corpus
-        while len(_BM25_CORPORA) > 4:
-            _BM25_CORPORA.popitem(last=False)
-    return corpus
+    from sqlalchemy import func
+    async def revision():
+        return (cfg.RAG_BM25_TOKENIZER, profile(True), await _corpus_revision(user_id, note_id))
+
+    async def load():
+        stmt = (select(func.length(RagNode.content).label("chars"))
+                .join(Note, Note.id == RagNode.note_id)
+                .join(RagIndexState, RagIndexState.note_id == Note.id)
+                .where(Note.user_id == user_id, Note.deleted_at.is_(None), RagNode.user_id == user_id,
+                       RagNode.active.is_(True), RagIndexState.user_id == user_id, *published(),
+                       RagIndexState.status == "indexed", RagNode.source_version == RagIndexState.source_version))
+        if note_id:
+            stmt = stmt.where(Note.id == note_id)
+        subset = stmt.limit(6001).subquery()
+        async with AsyncSessionLocal() as session:
+            total, chars = (await session.execute(select(func.count(), func.sum(subset.c.chars)))).one()
+        if total > 6000 or (chars or 0) > 4_000_000:
+            raise bm25_cache.TooLarge()
+        return await _visible_nodes(user_id, note_id=note_id)
+
+    return await bm25_cache.get((user_id, note_id), load, _build_corpus, revision)
 
 
 async def bm25_retrieve(
@@ -336,7 +340,7 @@ async def bm25_retrieve(
         results.append(replace(node, score=float(score), channels=["bm25"], scores={"bm25": round(float(score), 6)}))
         if len(results) >= limit:
             break
-    return results
+    return await current_candidates(user_id, results)
 
 
 async def vector_retrieve(
@@ -466,7 +470,7 @@ async def _run_channel(
 
 async def literal_retrieve(user_id, plan, note_id, limit):
     from sqlalchemy import or_
-    terms = sorted({word for word in plan.terms if len(word) >= 3}, key=len, reverse=True)[:5]
+    terms = sorted({word for word in plan.terms if len(word) >= 2}, key=len, reverse=True)[:5]
     if not terms:
         return []
     stmt = (select(RagNode, Note.title, Note.search_revision)
@@ -502,14 +506,33 @@ async def retrieve_candidates(
         callbacks.append(("bm25", lambda: bm25_retrieve(user_id, query_plan, note_id=note_id, limit=candidate_limit)))
     if cfg.RAG_VECTOR_ENABLED:
         callbacks.append(("vector", lambda: vector_retrieve(user_id, query_plan, note_id=note_id, limit=candidate_limit)))
-    results = await asyncio.gather(*[_run_channel(name, callback) for name, callback in callbacks])
+    async def channel(name, callback):
+        if name != "bm25":
+            return await _run_channel(name, callback)
+        started = time.monotonic()
+        budget = cfg.RAG_CHANNEL_TIMEOUT_MS / 1000
+        try:
+            return await asyncio.wait_for(_run_channel(name, callback), budget * 0.8)
+        except asyncio.TimeoutError:
+            pass
+        return name, [], {"status": "timeout", "count": 0,
+                          "durationMs": round((time.monotonic() - started) * 1000, 2)}
+
+    started = time.monotonic()
+    results = await asyncio.gather(*(channel(name, callback) for name, callback in callbacks))
     channels = {name: candidates for name, candidates, _trace in results}
     channel_trace = {name: trace for name, _candidates, trace in results}
     fused = weighted_rrf(channels, limit=candidate_limit)
-    if not fused and channel_trace.get("bm25", {}).get("status") == "timeout":
-        _, fused, trace = await _run_channel("literal", lambda: literal_retrieve(
-            user_id, query_plan, note_id, candidate_limit))
-        channel_trace["literal"] = trace
+    bm = channel_trace.get("bm25", {})
+    if bm.get("status") == "timeout" or bm.get("error") == "TooLarge":
+        remaining = cfg.RAG_CHANNEL_TIMEOUT_MS / 1000 - (time.monotonic() - started)
+        try:
+            _, literal, trace = await asyncio.wait_for(_run_channel(
+                "literal", lambda: literal_retrieve(user_id, query_plan, note_id, candidate_limit)), remaining)
+            channel_trace["literal"] = trace
+            fused = weighted_rrf({**channels, "literal": literal}, limit=candidate_limit)
+        except asyncio.TimeoutError:
+            channel_trace["literal"] = {"status": "timeout", "count": 0}
     return RetrievalResult(
         query_plan=query_plan,
         candidates=fused,

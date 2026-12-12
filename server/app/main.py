@@ -26,6 +26,8 @@ cfg.validate_security()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    from app.rag.pipeline import bm25_cache
+    bm25_cache.start()
     await init_db()
     await init_redis()
     await start_index_worker()
@@ -36,6 +38,7 @@ async def lifespan(app: FastAPI):
     await stop_outbox_worker()
     await stop_draft_worker()
     await stop_index_worker()
+    await bm25_cache.shutdown()
 
 
 app = FastAPI(
