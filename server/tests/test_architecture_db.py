@@ -251,3 +251,43 @@ class ArchitectureDB(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await console.overview(user))["history"][0]["version"], 1)
             with self.assertRaises(HTTPException):
                 await console.source(current.id, SimpleNamespace(id=await self.owner()))
+
+    async def test_diagnostics_distinguish_pool_model_and_queue(self):
+        from unittest.mock import AsyncMock, patch
+        from sqlalchemy.ext.asyncio import create_async_engine
+        from app.database import TimedPool
+        from app.services import ai, observability as metrics
+
+        uid = await self.owner()
+        small = create_async_engine(engine.url, poolclass=TimedPool, pool_size=1, max_overflow=0)
+        self.addAsyncCleanup(small.dispose)
+
+        async def wait_for_slot():
+            async with small.connect():
+                pass
+
+        async def slow_model(body):
+            await asyncio.sleep(0.08)
+            yield ai.cached_delta("reply")
+
+        with patch.dict(metrics._domain_duration_samples_ms, {}, clear=True):
+            async with small.connect():
+                waiter = asyncio.create_task(wait_for_slot())
+                await asyncio.sleep(0.10)
+                self.assertFalse(waiter.done())
+            await waiter
+            self.assertGreaterEqual(metrics.metrics_snapshot()["domains"]["database.acquire"]["p95Ms"], 60)
+            with (patch.object(ai, "_stream_deepseek", slow_model),
+                  patch.object(ai, "get_cached_ai_text", AsyncMock(return_value=None)),
+                  patch.object(ai, "set_cached_ai_text", AsyncMock()),
+                  patch.object(ai.cfg, "DEEPSEEK_API_KEY", "synthetic")):
+                self.assertTrue([c async for c in ai.stream_chat(ai.ChatRequest(question="test"))])
+            self.assertGreaterEqual(metrics.metrics_snapshot()["domains"]["provider.chat"]["p95Ms"], 60)
+        async with S.begin() as s:
+            job = await OutboxRepository(s).enqueue(topic="index.note.requested", aggregate_id=uid,
+                         aggregate_type="test", user_id=uid, payload={}, idempotency_key=uuid4().hex)
+            job.available_at = datetime.utcnow() - timedelta(minutes=12)
+        snapshot = await metrics.architecture_snapshot(processes=100)
+        self.assertGreaterEqual(snapshot["oldest_seconds"], 700)
+        self.assertIn("delayed", snapshot["alerts"])
+        self.assertIn("capacity", snapshot["alerts"])
