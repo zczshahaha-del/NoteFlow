@@ -45,49 +45,14 @@ async def create_rag_index_job(
     *,
     force: bool = False,
 ) -> NoteIndexJob:
-    source_version = content_hash(note.content or "")
-    existing = await session.scalar(
-        select(NoteIndexJob)
-        .where(
-            NoteIndexJob.note_id == note.id,
-            NoteIndexJob.user_id == note.user_id,
-            NoteIndexJob.graph_version == GRAPH_VERSION,
-            NoteIndexJob.source_version == source_version,
-        )
-        .order_by(NoteIndexJob.created_at.desc())
-        .limit(1)
-    )
-    if existing is not None and not force:
-        if existing.status in {"pending", "running", "success"}:
-            if existing.status == "pending" and existing.next_attempt_at is not None:
-                # Leave a job that a worker is claiming to that worker.
-                pending_job = await session.scalar(
-                    select(NoteIndexJob)
-                    .where(NoteIndexJob.id == existing.id, NoteIndexJob.status == "pending")
-                    .with_for_update(skip_locked=True)
-                    .execution_options(populate_existing=True)
-                )
-                if pending_job is not None:
-                    pending_job.next_attempt_at = None
-            return existing
-
-    job = NoteIndexJob(
-        id=random_id(),
-        note_id=note.id,
-        user_id=note.user_id,
-        status="pending",
-        retry_count=0,
-        max_retries=3,
-        source_version=source_version,
-        parser_version=PARSER_VERSION,
-        chunker_version=CHUNKER_VERSION,
-        embedding_version=embedding_version(),
-        graph_version=GRAPH_VERSION,
-        idempotency_key=f"rag-v2:{note.id}:{source_version}" if not force else None,
-    )
-    session.add(job)
-    await session.flush()
-    return job
+    from app.services.note_indexing import ensure_index_jobs
+    jobs = await ensure_index_jobs(session, note, pipelines=("rag",), force=force)
+    if "rag" in jobs:
+        return jobs["rag"]
+    return await session.scalar(select(NoteIndexJob).filter_by(
+        note_id=note.id, user_id=note.user_id, graph_version=GRAPH_VERSION,
+        status="success", target_revision=note.search_revision
+    ).order_by(NoteIndexJob.created_at.desc()).limit(1))
 
 
 def _node_embedding_text(note: Note, node: StructuredNode) -> str:
@@ -138,7 +103,10 @@ async def _index_embeddings(
     prepared: dict[str, IndexEmbedding] | None,
 ) -> None:
     existing = await load_rag_embeddings(session, note, [node.id for node in nodes])
-    reusable_ids = {key for key, row in existing.items() if reusable_embedding(row)}
+    from app.services.note_indexing import input_hash
+    hashes = {key: input_hash(value) for key, value in rag_embedding_inputs(note, nodes).items()}
+    reusable_ids = {key for key, row in existing.items()
+                    if reusable_embedding(row) and row.input_hash == hashes[key]}
     stats.embedding_reused = len(reusable_ids)
     missing = [node for node in nodes if node.id not in reusable_ids]
     if not missing:
@@ -151,6 +119,7 @@ async def _index_embeddings(
         row = existing.get(node.id)
         if row is None:
             row = RagEmbedding(id=random_id(), node_id=node.id, note_id=note.id, user_id=note.user_id)
+        row.input_hash = hashes[node.id]
         row.content_hash = node.content_hash
         for key, field in value.fields().items():
             setattr(row, key, field)
@@ -285,6 +254,8 @@ async def run_rag_index_job(
         state.parser_version = PARSER_VERSION
         state.chunker_version = CHUNKER_VERSION
         state.embedding_version = embedding_version()
+        state.published_revision = job.target_revision
+        state.published_profile = job.target_profile
         state.status = "indexed"
         state.node_count = len(nodes)
         state.error_code = None

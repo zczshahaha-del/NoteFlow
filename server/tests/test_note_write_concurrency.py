@@ -15,7 +15,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.deps import CurrentUser
-from app.models.db import AgentCheckpoint, AgentRun, Base, ChatSession, Note, NoteCategory, NoteEditPreview, NoteIndexJob, NoteSection, NoteVersion, User
+from app.models.db import AgentCheckpoint, AgentRun, Base, ChatSession, Note, NoteCategory, NoteEditPreview, NoteIndexJob, NoteSection, NoteVersion, RagIndexState, User
 from app.routers import edits, notes
 from app.services import note_write
 
@@ -41,7 +41,7 @@ class NoteWriteConcurrencyTest(unittest.IsolatedAsyncioTestCase):
         self.user = CurrentUser(id=run_id, email=f"{run_id}@local.test", display_name="测试")
         self.note_id = f"note-{run_id}"
         async with self.engine.begin() as connection:
-            tables = [User, NoteCategory, Note, NoteVersion, NoteSection, NoteEditPreview, NoteIndexJob, ChatSession, AgentRun, AgentCheckpoint]
+            tables = [User, NoteCategory, Note, NoteVersion, NoteSection, NoteEditPreview, NoteIndexJob, RagIndexState, ChatSession, AgentRun, AgentCheckpoint]
             await connection.run_sync(Base.metadata.create_all, tables=[model.__table__ for model in tables])
         async with self.sessions.begin() as session:
             session.add(User(id=self.user.id, email=self.user.email, display_name=self.user.display_name))
@@ -184,9 +184,10 @@ class NoteWriteConcurrencyTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await session.get(NoteIndexJob, legacy_id)).source_version, old_hash)
             self.assertEqual((await session.get(NoteIndexJob, rag_id)).next_attempt_at, retry_at)
             jobs = (await session.scalars(select(NoteIndexJob).where(NoteIndexJob.note_id == self.note_id))).all()
-            self.assertEqual(len(jobs), 3)
-            fresh_job, = [job for job in jobs if job.id not in (legacy_id, rag_id)]
-            self.assertEqual(fresh_job.source_version, wanted_hash)
+            self.assertEqual(len(jobs), 4)
+            fresh = [job for job in jobs if job.id not in (legacy_id, rag_id)]
+            self.assertEqual({j.graph_version for j in fresh}, {None, "rag-v2"})
+            self.assertEqual({j.source_version for j in fresh}, {wanted_hash})
 
     async def test_save_does_not_reuse_pending_rag_job_as_legacy_job(self):
         rag_id = f"rag-{self.user.id}"

@@ -395,6 +395,7 @@ async def _exercise_rag_incremental_and_permissions() -> dict[str, bool]:
             changed_first = next(node.id for node in first_nodes if node.section_path == ["Changed"])
 
             note.content = "# Stable\n\nBM25 and vector use RRF.\n\n# Changed\n\nnew parser detail"
+            note.search_revision += 1
             second_job = await create_rag_index_job(session, note)
             await run_rag_index_job(session, note, second_job)
             await session.commit()
@@ -810,7 +811,8 @@ class DatabaseIntegrationTest(unittest.TestCase):
 
         for rag in (False, True):
             with self.subTest(rag=rag):
-                asyncio.run(exercise(rag))
+                with patch.object(cfg, "EMBEDDING_PROVIDER", "test"), patch.object(cfg, "EMBEDDING_API_KEY", "synthetic"):
+                    asyncio.run(exercise(rag))
 
     def test_runtime_tables_match_sqlalchemy_metadata(self) -> None:
         library_owned = {

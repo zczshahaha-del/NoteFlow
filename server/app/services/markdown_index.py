@@ -167,47 +167,8 @@ def split_section_chunks(content: str, max_chars: int = MAX_CHUNK_CHARS) -> list
 
 
 async def create_index_job(session: AsyncSession, note: Note) -> NoteIndexJob:
-    source_version = content_hash(getattr(note, "content", "") or "")
-    # A worker may hold a job while updating its note. Queue a fresh job rather
-    # than waiting on that worker from a transaction holding the note lock.
-    existing_result = await session.execute(
-        select(NoteIndexJob)
-        .where(
-            NoteIndexJob.note_id == note.id,
-            NoteIndexJob.user_id == note.user_id,
-            NoteIndexJob.status == "pending",
-            NoteIndexJob.graph_version.is_(None),
-        )
-        .order_by(NoteIndexJob.created_at.desc())
-        .limit(1)
-        .with_for_update(skip_locked=True)
-    )
-    existing = existing_result.scalar_one_or_none()
-    if existing is not None:
-        existing.next_attempt_at = None
-        existing.source_version = source_version
-        existing.parser_version = "markdown-v1"
-        existing.chunker_version = f"chars-{MAX_CHUNK_CHARS}"
-        existing.embedding_version = f"{cfg.EMBEDDING_PROVIDER}:{cfg.EMBEDDING_MODEL}:{cfg.EMBEDDING_DIMENSIONS}"
-        note.index_status = "outdated"
-        await session.flush()
-        return existing
-    job = NoteIndexJob(
-        id=random_id(),
-        note_id=note.id,
-        user_id=note.user_id,
-        status="pending",
-        retry_count=0,
-        max_retries=3,
-        source_version=source_version,
-        parser_version="markdown-v1",
-        chunker_version=f"chars-{MAX_CHUNK_CHARS}",
-        embedding_version=f"{cfg.EMBEDDING_PROVIDER}:{cfg.EMBEDDING_MODEL}:{cfg.EMBEDDING_DIMENSIONS}",
-    )
-    note.index_status = "outdated"
-    session.add(job)
-    await session.flush()
-    return job
+    from app.services.note_indexing import ensure_index_jobs
+    return (await ensure_index_jobs(session, note, pipelines=("sections",), force=True))["sections"]
 
 
 async def run_index_job(
@@ -217,7 +178,7 @@ async def run_index_job(
     job.status = "running"
     job.started_at = datetime.utcnow()
     job.error_code = None
-    note.index_status = "indexing"
+    from sqlalchemy.orm.attributes import flag_modified
     await session.flush()
 
     try:
@@ -323,14 +284,14 @@ async def run_index_job(
                 used_chunk_ids.add(row.id)
                 chunk_rows.append(row)
                 session.add(row)
-                reusable_embedding = reusable_embedding_for(row.id, chunk_hash)
-                if reusable_embedding:
-                    reusable_embedding.note_id = note.id
-                    reusable_embedding.section_id = row.section_id
-                    reusable_embedding.chunk_id = row.id
-                    reusable_embedding.updated_at = datetime.utcnow()
-                    session.add(reusable_embedding)
-                    used_embedding_ids.add(reusable_embedding.id)
+                reused_row = reusable_embedding_for(row.id, chunk_hash)
+                if reused_row:
+                    reused_row.note_id = note.id
+                    reused_row.section_id = row.section_id
+                    reused_row.chunk_id = row.id
+                    reused_row.updated_at = datetime.utcnow()
+                    session.add(reused_row)
+                    used_embedding_ids.add(reused_row.id)
                     reused_embeddings += 1
                 else:
                     chunks_to_embed.append(row)
@@ -372,6 +333,9 @@ async def run_index_job(
         job.claimed_at = None
         job.heartbeat_at = None
         note.index_status = "indexed"
+        note.section_revision = job.target_revision
+        note.section_profile = job.target_profile
+        flag_modified(note, "updated_at")
         note.index_version = job.source_version or content_hash(note.content or "")
         record_metric("index", "note", duration_ms=(datetime.utcnow() - job.started_at).total_seconds() * 1000)
         await session.flush()
@@ -386,6 +350,9 @@ async def run_index_job(
 
 
 def schedule_index_retry(note: Note, job: NoteIndexJob, error: Exception, now: datetime | None = None) -> None:
+    if isinstance(note, Note) and note.updated_at is not None:
+        from sqlalchemy.orm.attributes import flag_modified
+        flag_modified(note, "updated_at")
     current_time = now or datetime.utcnow()
     job.error_message = str(error)
     job.error_code = type(error).__name__[:80]
@@ -405,15 +372,9 @@ def schedule_index_retry(note: Note, job: NoteIndexJob, error: Exception, now: d
     note.index_status = "failed"
 
 
-async def index_note_now(session: AsyncSession, note: Note) -> NoteIndexJob:
-    job = await create_index_job(session, note)
-    from app.rag.pipeline.indexer import create_rag_index_job
-
-    await create_rag_index_job(session, note)
-    from app.services.index_worker import notify_index_worker
-
-    notify_index_worker()
-    return job
+async def index_note_now(session: AsyncSession, note: Note) -> NoteIndexJob | None:
+    from app.services.note_indexing import register_note_change
+    return (await register_note_change(session, note, force=True)).get("sections")
 
 
 async def latest_index_job(session: AsyncSession, user_id: str, note_id: str) -> NoteIndexJob | None:

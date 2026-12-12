@@ -12,16 +12,13 @@ from app.services.markdown_index import create_index_job, schedule_index_retry
 class IndexQueueTest(unittest.TestCase):
     def test_pending_job_is_reused_for_rapid_saves(self) -> None:
         pending_job = SimpleNamespace(next_attempt_at="later")
-        result = SimpleNamespace(scalar_one_or_none=lambda: pending_job)
-        session = SimpleNamespace(execute=AsyncMock(return_value=result), flush=AsyncMock())
-        note = SimpleNamespace(id="note-1", user_id="user-1", index_status="indexed")
-
-        returned = asyncio.run(create_index_job(session, note))
-
+        session = SimpleNamespace(scalar=AsyncMock(return_value=pending_job), flush=AsyncMock())
+        note = SimpleNamespace(id="note-1", user_id="user-1", search_revision=1)
+        from app.services.note_indexing import _enqueue
+        returned = asyncio.run(_enqueue(session, note, False, False))
         self.assertIs(returned, pending_job)
-        self.assertIsNone(pending_job.next_attempt_at)
-        self.assertEqual(note.index_status, "outdated")
-        session.flush.assert_awaited_once()
+        self.assertEqual(pending_job.next_attempt_at, "later")
+        self.assertIn("target_revision", str(session.scalar.call_args.args[0]))
 
     def test_failure_is_retried_then_exposes_terminal_reason(self) -> None:
         now = datetime(2026, 7, 15, 12, 0, 0)

@@ -5,6 +5,7 @@ from datetime import datetime
 from sqlalchemy import and_, func, select, update
 from sqlalchemy.orm import load_only
 
+from app.services.note_indexing import profile
 from app.models.db import Note, NoteCategory, NoteEmbedding, NoteSection, NoteVersion
 from app.repositories.base import Repository, require_user_id
 
@@ -130,13 +131,15 @@ class NoteRepository(Repository):
         await self.session.execute(
             update(Note)
             .where(Note.user_id == user_id, Note.category_id.in_(category_ids), Note.deleted_at.is_(None))
-            .values(deleted_at=deleted_at)
+            .values(deleted_at=deleted_at, search_revision=Note.search_revision + 1)
         )
 
     async def list_sections(self, user_id: str, note_id: str) -> list[NoteSection]:
         user_id = require_user_id(user_id)
         result = await self.session.execute(
-            select(NoteSection)
+            select(NoteSection).join(Note, Note.id == NoteSection.note_id).where(
+                Note.user_id == user_id, Note.deleted_at.is_(None),
+                Note.section_revision == Note.search_revision, Note.section_profile == profile(False))
             .where(NoteSection.user_id == user_id, NoteSection.note_id == note_id)
             .order_by(NoteSection.sort_order)
         )
@@ -145,7 +148,9 @@ class NoteRepository(Repository):
     async def get_section(self, user_id: str, note_id: str, section_id: str) -> NoteSection | None:
         user_id = require_user_id(user_id)
         return await self.session.scalar(
-            select(NoteSection).where(
+            select(NoteSection).join(Note, Note.id == NoteSection.note_id).where(
+                Note.user_id == user_id, Note.deleted_at.is_(None),
+                Note.section_revision == Note.search_revision, Note.section_profile == profile(False)).where(
                 NoteSection.id == section_id,
                 NoteSection.note_id == note_id,
                 NoteSection.user_id == user_id,

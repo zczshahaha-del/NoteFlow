@@ -577,6 +577,7 @@ async def delete_note(
     async with AsyncSessionLocal() as session:
         note = await _get_note(session, user.id, note_id, for_update=True)
         note.deleted_at = _now()
+        await index_note_now(session, note)
         await session.commit()
         return {"ok": True}
 
@@ -588,7 +589,9 @@ async def restore_note(
 ):
     async with AsyncSessionLocal() as session:
         note = await _get_note(session, user.id, note_id, include_deleted=True, for_update=True)
-        note.deleted_at = None
+        if note.deleted_at is not None:
+            note.deleted_at = None
+            await index_note_now(session, note)
         return {"note": await _commit_note(session, note)}
 
 

@@ -65,6 +65,5 @@ async def repair_heading_numbers(session, user_id: str, targets: dict[str, tuple
             result.backup_version_id = random_id()
             session.add(NoteVersion(id=result.backup_version_id, note_id=note.id, user_id=user_id, title=note.title, content=note.content or "", source="heading_number_repair", change_summary="一次性恢复可编辑的标题序号；正文与代码不变"))
             note.content, note.index_status = proposed, "pending"
-            await session.flush()
             await index_note_now(session, note)
     return [asdict(result) for _, _, result in planned]

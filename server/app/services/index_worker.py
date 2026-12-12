@@ -17,6 +17,7 @@ from app.rag.pipeline import indexer as rag_index
 from app.services import markdown_index
 from app.services.embedding_index import IndexEmbedding, prepare_embeddings, reusable_embedding
 from app.services.embeddings import content_hash
+from app.services.note_indexing import current_target, input_hash
 from app.services.observability import record_metric
 
 logger = logging.getLogger(__name__)
@@ -79,7 +80,7 @@ async def _prepare_index(note: Note, *, rag: bool):
         inputs = rag_index.rag_embedding_inputs(note, nodes)
         async with AsyncSessionLocal() as session:
             rows = await rag_index.load_rag_embeddings(session, note, list(inputs))
-            reused = {key: IndexEmbedding.from_row(row) for key, row in rows.items() if reusable_embedding(row)}
+            reused = {key: IndexEmbedding.from_row(row) for key, row in rows.items() if reusable_embedding(row) and row.input_hash == input_hash(inputs[key])}
         return nodes, await prepare_embeddings(inputs, reused)
 
     sections = markdown_index.parse_markdown_sections(note.content or "")
@@ -159,7 +160,7 @@ async def _publish_index(
             return True
 
         source_version = content_hash(note.content or "")
-        if claim.source_version and source_version != claim.source_version:
+        if not current_target(claim, note) or not current_target(job, note):
             _cancel_index_job(job, "STALE_SOURCE_VERSION", "note changed while indexing")
             return True
         if (
@@ -192,7 +193,7 @@ async def _run_claimed(job_id: str) -> bool:
     claim, note = await _load_claim(job_id)
     if claim is None:
         return False
-    if note is None or (claim.source_version and claim.source_version != content_hash(note.content or "")):
+    if note is None or not current_target(claim, note):
         return await _publish_index(claim, note)
 
     heartbeat = asyncio.create_task(_keep_claim_alive(claim))

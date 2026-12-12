@@ -126,13 +126,11 @@ async def dispatch_outbox(session: AsyncSession, item: IntegrationOutbox) -> Non
         )
         return
     if item.topic == "index.note.requested":
-        note = await session.scalar(select(Note).where(Note.id == item.aggregate_id, Note.deleted_at.is_(None)))
-        if note is None:
-            return
-        from app.services.markdown_index import create_index_job
-        await create_index_job(session, note)
-        from app.rag.pipeline.indexer import create_rag_index_job
-
-        await create_rag_index_job(session, note)
+        from app.services.note_indexing import ensure_index_jobs
+        note = await session.scalar(select(Note).where(
+            Note.id == item.aggregate_id, Note.user_id == item.user_id, Note.deleted_at.is_(None)
+        ).with_for_update())
+        if note:
+            await ensure_index_jobs(session, note)
         return
     raise ValueError(f"unsupported outbox topic: {item.topic}")

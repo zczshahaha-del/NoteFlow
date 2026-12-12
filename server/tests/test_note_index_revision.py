@@ -1,0 +1,134 @@
+import asyncio
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import delete, select
+
+from app import database
+from app.config import cfg
+from app.models.db import KnowledgeBase, Note, NoteIndexJob, NoteVersion, RagIndexState, RagNode, User
+from app.rag.service import RagRequest, configured_rag_service
+from app.routers import knowledge, notes
+from app.services import index_worker
+from app.services.note_write import content_hash
+
+S = database.AsyncSessionLocal
+A, B = 'Project HAZEL code alpha', 'Project HAZEL code bravo'
+
+
+@unittest.skipUnless(os.getenv("NOTEFLOW_RUN_DB_TESTS") == "1", "requires disposable PostgreSQL")
+class RevisionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.assertTrue(database.engine.url.database.endswith("_test"))
+        await database.engine.dispose()
+        self.addAsyncCleanup(database.engine.dispose)
+        self.enterContext(patch.multiple(cfg, EMBEDDING_PROVIDER="none", EMBEDDING_API_KEY="",
+                                         RAG_RERANK_ENABLED=False, RAG_VECTOR_ENABLED=False))
+        self.user = SimpleNamespace(id=uuid4().hex)
+        self.key = uuid4().hex
+        async with S.begin() as s:
+            s.add(User(id=self.user.id, display_name='test', email=self.user.id + '@example.invalid'))
+
+    async def asyncTearDown(self):
+        async with S.begin() as s:
+            await s.execute(delete(User).where(User.id == self.user.id))
+
+    async def create(self):
+        await notes.create_note(notes.NotePayload(id=self.key, title='示例', content=A), self.user)
+
+    async def save(self, **kw):
+        await notes.update_note(self.key, notes.NoteUpdatePayload(**kw), self.user)
+
+    async def drain(self):
+        for _ in range(30):
+            if not await index_worker._claim_and_run_one():
+                return
+        self.fail("index queue did not drain")
+
+    async def check_result(self):
+        await self.drain()
+        async with S() as s:
+            self.assertEqual((await s.get(Note, self.key)).content, A)
+            active = await s.scalars(select(RagNode.content).where(RagNode.note_id == self.key, RagNode.active))
+            self.assertEqual(active.all(), [A])
+            self.assertEqual((await s.get(RagIndexState, self.key)).published_revision, 3)
+            self.assertEqual((await s.get(Note, self.key)).section_revision, 3)
+        result = await configured_rag_service().retrieve(RagRequest(user_id=self.user.id, question='HAZEL alpha'))
+        self.assertTrue(result.sources)
+        self.assertIn('alpha', result.context_text)
+        self.assertNotIn('bravo', result.context_text)
+
+    async def test_restore_indexed_version(self):
+        await self.create()
+        await self.drain()
+        await self.save(content=B)
+        await self.drain()
+        async with S() as s:
+            version = await s.scalar(select(NoteVersion.id).where(NoteVersion.note_id == self.key, NoteVersion.content == A))
+        await notes.restore_note_version(self.key, version, self.user)
+        await self.check_result()
+
+    async def test_return_to_cancelled_version(self):
+        await self.create()
+        await self.save(content=B)
+        await self.drain()
+        with self.assertRaises(HTTPException) as error:
+            await self.save(content=A, expectedContentHash=content_hash(A))
+        self.assertEqual(error.exception.status_code, 409)
+        await self.save(content=A, expectedContentHash=content_hash(B))
+        await self.check_result()
+
+    async def test_metadata(self):
+        await self.create()
+        await self.drain()
+        await self.save(title='new')
+        await self.save(tags=['new'])
+        await self.save(isPinned=True, isFavorite=True)
+        await self.check_result()
+
+    async def test_snapshot(self):
+        async with S.begin() as s:
+            s.add(KnowledgeBase(user_id=self.user.id, tree_data=[dict(type='file', id=self.key, name='test')],
+                                file_contents={self.key: A}))
+        self.assertEqual((await knowledge.migrate_knowledge_base(self.user))['notesCreated'], 1)
+        async with S() as s:
+            jobs = await s.scalars(select(NoteIndexJob).filter_by(note_id=self.key))
+            self.assertEqual(len(jobs.all()), 2)
+
+    async def test_parallel_rebuild_and_soft_delete(self):
+        from app.services.note_indexing import ensure_index_jobs
+        await self.create()
+        await self.drain()
+
+        async def rebuild():
+            async with S.begin() as s:
+                note = await s.get(Note, self.key)
+                jobs = await ensure_index_jobs(s, note, force=True)
+                return tuple(j.id for j in jobs.values())
+
+        self.assertEqual(len(set(await asyncio.gather(*(rebuild() for _ in range(12))))), 1)
+        await notes.delete_note(self.key, self.user)
+        await self.drain()
+        result = await configured_rag_service().retrieve(RagRequest(user_id=self.user.id, question='HAZEL alpha'))
+        self.assertFalse(result.sources)
+        await notes.restore_note(self.key, self.user)
+        await self.check_result()
+
+    async def test_late_first_a(self):
+        await self.create()
+        await index_worker._claim_and_run_one()
+        job_id = await index_worker._claim_one()
+        claim, note = await index_worker._load_claim(job_id)
+        prepared = await index_worker._prepare_index(note, rag=True)
+        await self.save(content=B)
+        await self.drain()
+        await self.save(content=A)
+        await self.check_result()
+        await index_worker._publish_index(claim, note, prepared)
+        async with S() as s:
+            self.assertEqual((await s.get(NoteIndexJob, job_id)).status, 'cancelled')
+        await self.check_result()

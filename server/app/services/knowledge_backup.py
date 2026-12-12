@@ -235,7 +235,7 @@ async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: st
         for r in backup.notes:
             if r.deletedAt: continue
             session.add(IntegrationOutbox(id=random_id(), user_id=user_id, topic='index.note.requested', aggregate_type='note',
-                aggregate_id=note_ids[r.id], idempotency_key=f'import-index:{user_id}:{request_id}:{r.id}', payload={}))
+                aggregate_id=note_ids[r.id], idempotency_key=f'import-index:{user_id}:{request_id}:{r.id}', payload={'revision': 1}))
         result = {'notesCreated': len(backup.notes), 'categoriesCreated': len(backup.categories),
                   'attachmentsCreated': len(backup.attachments), 'selectedNoteId': next((note_ids[r.id] for r in backup.notes if not r.deletedAt), None)}
         session.add(IntegrationOutbox(id=random_id(), user_id=user_id, topic='knowledge.import.receipt', aggregate_type='knowledge',
