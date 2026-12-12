@@ -17,12 +17,12 @@ async def main_async(limit: int, no_embeddings: bool, force: bool) -> int:
     from app.config import cfg
     from app.database import AsyncSessionLocal, engine
     from app.models.db import Note
-    from app.rag.pipeline.indexer import create_rag_index_job, run_rag_index_job
+    from app.services.note_indexing import ensure_index_jobs
+    from app.services.embeddings import embedding_enabled
 
-    original_key = cfg.EMBEDDING_API_KEY
-    if no_embeddings:
-        cfg.EMBEDDING_API_KEY = ""
-    counts = {"notes": 0, "success": 0, "failed": 0, "cancelled": 0, "nodes": 0, "embedded": 0, "reused": 0}
+    if no_embeddings and embedding_enabled():
+        raise SystemExit("Select a worker profile with embeddings disabled first")
+    counts = {"notes": 0, "active": 0}
     try:
         async with AsyncSessionLocal() as session:
             note_ids = list(
@@ -37,22 +37,16 @@ async def main_async(limit: int, no_embeddings: bool, force: bool) -> int:
             )
         for note_id in note_ids:
             async with AsyncSessionLocal() as session:
-                note = await session.scalar(select(Note).where(Note.id == note_id, Note.deleted_at.is_(None)))
+                note = await session.scalar(select(Note).where(Note.id == note_id, Note.deleted_at.is_(None)).with_for_update())
                 if note is None:
                     continue
-                job = await create_rag_index_job(session, note, force=force)
-                if job.status != "success" or force:
-                    await run_rag_index_job(session, note, job)
+                jobs = await ensure_index_jobs(session, note, pipelines=("rag",), force=force)
                 await session.commit()
                 counts["notes"] += 1
-                counts[job.status] = counts.get(job.status, 0) + 1
-                counts["nodes"] += int((job.stats or {}).get("nodes", 0))
-                counts["embedded"] += int((job.stats or {}).get("embedded", 0))
-                counts["reused"] += int((job.stats or {}).get("reused", 0))
+                counts["active"] += len(jobs)
         print(json.dumps(counts, ensure_ascii=False))
-        return 0 if counts["failed"] == 0 and counts["cancelled"] == 0 else 1
+        return 0
     finally:
-        cfg.EMBEDDING_API_KEY = original_key
         await engine.dispose()
 
 

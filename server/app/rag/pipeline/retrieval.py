@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable
 from sqlalchemy import select, text
 
 from app.config import cfg
+from app.services.note_indexing import profile
 from app.database import AsyncSessionLocal
 from app.models.db import Note, RagIndexState, RagNode
 from app.services.embeddings import embed_texts, embedding_enabled
@@ -29,6 +30,7 @@ class RetrievalCandidate:
     content: str
     content_hash: str
     source_version: str
+    revision: int | None = None
     start_line: int | None = None
     end_line: int | None = None
     score: float = 0.0
@@ -91,15 +93,34 @@ def tokenize(value: str) -> list[str]:
     return list(dict.fromkeys([*latin, *cjk]))
 
 
+def published():
+    return (RagIndexState.published_revision == Note.search_revision,
+            RagIndexState.published_profile == profile(True))
+
+
+async def current_candidates(user_id, candidates):
+    if not candidates:
+        return []
+    stmt = (select(Note.id, Note.search_revision, RagIndexState.source_version)
+            .join(RagIndexState, RagIndexState.note_id == Note.id)
+            .where(Note.id.in_({c.note_id for c in candidates}), Note.user_id == user_id,
+                   Note.deleted_at.is_(None), RagIndexState.user_id == user_id,
+                   RagIndexState.status == "indexed", *published()))
+    async with AsyncSessionLocal() as session:
+        current = set((await session.execute(stmt)).all())
+    return [c for c in candidates if (c.note_id, c.revision, c.source_version) in current]
+
+
 async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[RetrievalCandidate]:
     async with AsyncSessionLocal() as session:
         stmt = (
-            select(RagNode, Note.title)
+            select(RagNode, Note.title, Note.search_revision)
             .join(Note, Note.id == RagNode.note_id)
             .join(RagIndexState, RagIndexState.note_id == RagNode.note_id)
             .where(
                 RagNode.user_id == user_id,
                 RagNode.active.is_(True),
+                *published(),
                 RagIndexState.user_id == user_id,
                 RagIndexState.status == "indexed",
                 RagNode.source_version == RagIndexState.source_version,
@@ -114,7 +135,7 @@ async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[Retri
         RetrievalCandidate(
             node_id=node.id,
             note_id=node.note_id,
-            note_title=title,
+            note_title=title, revision=revision,
             section_key=node.section_key,
             section_path=list(node.section_path or []),
             content=node.content,
@@ -123,7 +144,7 @@ async def _visible_nodes(user_id: str, note_id: str | None = None) -> list[Retri
             start_line=_line_number(node.node_metadata, "start_line"),
             end_line=_line_number(node.node_metadata, "end_line"),
         )
-        for node, title in rows
+        for node, title, revision in rows
     ]
 
 
@@ -150,7 +171,7 @@ async def title_retrieve(
     if note_id:
         params["note_id"] = note_id
     sql = f"""
-        SELECT node.id, node.note_id, n.title, node.section_key, node.section_path,
+        SELECT node.id, node.note_id, n.title, n.search_revision, node.section_key, node.section_path,
                node.content, node.content_hash, node.source_version, node.node_metadata,
                ({' + '.join(f'CASE WHEN {condition} THEN 1 ELSE 0 END' for condition in conditions)})::float AS raw_score
         FROM rag_v2_nodes node
@@ -162,6 +183,7 @@ async def title_retrieve(
           AND node.active = true
           AND state.status = 'indexed'
           AND node.source_version = state.source_version
+          AND state.published_revision = n.search_revision AND state.published_profile = :profile
           AND n.deleted_at IS NULL
           {note_filter}
           AND ({' OR '.join(conditions)})
@@ -169,12 +191,13 @@ async def title_retrieve(
         LIMIT :limit
     """
     async with AsyncSessionLocal() as session:
+        params["profile"] = profile(True)
         rows = (await session.execute(text(sql), params)).mappings().all()
     return [
         RetrievalCandidate(
             node_id=row["id"],
             note_id=row["note_id"],
-            note_title=row["title"],
+            note_title=row["title"], revision=row["search_revision"],
             section_key=row["section_key"],
             section_path=list(row["section_path"] or []),
             content=row["content"],
@@ -230,10 +253,10 @@ _BM25_CORPORA: OrderedDict[tuple[str, str | None], _Bm25Corpus] = OrderedDict()
 async def _corpus_revision(user_id: str, note_id: str | None) -> tuple:
     # Check source versions and visible membership without reading chunks.
     query = (
-        select(Note.id, Note.title, RagIndexState.source_version, RagIndexState.updated_at)
+        select(Note.id, Note.search_revision, Note.title, RagIndexState.source_version, RagIndexState.updated_at)
         .join(RagIndexState, RagIndexState.note_id == Note.id)
         .where(Note.user_id == user_id, Note.deleted_at.is_(None), RagIndexState.user_id == user_id,
-               RagIndexState.status == "indexed")
+               RagIndexState.status == "indexed", *published())
         .order_by(Note.id)
     )
     if note_id:
@@ -340,7 +363,7 @@ async def vector_retrieve(
     if note_id:
         params["note_id"] = note_id
     sql = f"""
-        SELECT node.id, node.note_id, n.title, node.section_key, node.section_path,
+        SELECT node.id, node.note_id, n.title, n.search_revision, node.section_key, node.section_path,
                node.content, node.content_hash, node.source_version, node.node_metadata,
                1 - (embedding.embedding <=> CAST(:query_vector AS vector)) AS similarity
         FROM rag_v2_embeddings embedding
@@ -355,22 +378,25 @@ async def vector_retrieve(
           AND embedding.embedding_model = :model
           AND embedding.embedding_dim = :dimensions
           AND embedding.status = 'indexed'
-          AND embedding.embedding IS NOT NULL
+          AND embedding.embedding IS NOT NULL AND embedding.input_hash IS NOT NULL
+          AND embedding.content_hash = node.content_hash
           AND node.active = true
           AND state.status = 'indexed'
           AND node.source_version = state.source_version
+          AND state.published_revision = n.search_revision AND state.published_profile = :profile
           AND n.deleted_at IS NULL
           {note_filter}
         ORDER BY embedding.embedding <=> CAST(:query_vector AS vector)
         LIMIT :limit
     """
     async with AsyncSessionLocal() as session:
+        params["profile"] = profile(True)
         rows = (await session.execute(text(sql), params)).mappings().all()
     return [
         RetrievalCandidate(
             node_id=row["id"],
             note_id=row["note_id"],
-            note_title=row["title"],
+            note_title=row["title"], revision=row["search_revision"],
             section_key=row["section_key"],
             section_path=list(row["section_path"] or []),
             content=row["content"],
@@ -438,6 +464,28 @@ async def _run_channel(
         }
 
 
+async def literal_retrieve(user_id, plan, note_id, limit):
+    from sqlalchemy import or_
+    terms = sorted({word for word in plan.terms if len(word) >= 3}, key=len, reverse=True)[:5]
+    if not terms:
+        return []
+    stmt = (select(RagNode, Note.title, Note.search_revision)
+            .join(Note, Note.id == RagNode.note_id)
+            .join(RagIndexState, RagIndexState.note_id == Note.id)
+            .where(Note.user_id == user_id, Note.deleted_at.is_(None), RagNode.user_id == user_id,
+                   RagNode.active.is_(True), RagIndexState.user_id == user_id, *published(),
+                   RagIndexState.status == "indexed", RagNode.source_version == RagIndexState.source_version,
+                   or_(*(RagNode.content.icontains(word, autoescape=True) for word in terms)))
+            .limit(limit))
+    if note_id:
+        stmt = stmt.where(Note.id == note_id)
+    async with AsyncSessionLocal() as session:
+        rows = (await session.execute(stmt)).all()
+    return [RetrievalCandidate(node.id, node.note_id, title, node.section_key, list(node.section_path or []),
+            node.content, node.content_hash, node.source_version, revision=revision, channels=["literal"],
+            score=1.0, scores={"literal": 1.0}) for node, title, revision in rows]
+
+
 async def retrieve_candidates(
     user_id: str,
     query: str,
@@ -458,6 +506,10 @@ async def retrieve_candidates(
     channels = {name: candidates for name, candidates, _trace in results}
     channel_trace = {name: trace for name, _candidates, trace in results}
     fused = weighted_rrf(channels, limit=candidate_limit)
+    if not fused and channel_trace.get("bm25", {}).get("status") == "timeout":
+        _, fused, trace = await _run_channel("literal", lambda: literal_retrieve(
+            user_id, query_plan, note_id, candidate_limit))
+        channel_trace["literal"] = trace
     return RetrievalResult(
         query_plan=query_plan,
         candidates=fused,

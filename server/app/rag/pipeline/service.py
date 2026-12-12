@@ -4,12 +4,13 @@ import hashlib
 import time
 
 from app.database import AsyncSessionLocal
-from app.models.db import RagQueryLog
+from sqlalchemy import select, or_, func
+from app.models.db import RagQueryLog, Note, RagIndexState
 from app.observability.context import current_trace
 from app.rag.service import RagRequest, RagResult
 from app.rag.pipeline.context import build_context, citation_to_dict
 from app.rag.pipeline.reranker import rerank_with_fallback
-from app.rag.pipeline.retrieval import retrieve_candidates
+from app.rag.pipeline.retrieval import retrieve_candidates, current_candidates, published
 from app.services.observability import record_metric
 from app.utils import random_id
 
@@ -41,6 +42,21 @@ class LlamaIndexRagService:
             retrieval.candidates,
             limit=8,
         )
+        reranked = await current_candidates(request.user_id, reranked)
+        fallback = ""
+        if not reranked:
+            stmt = (select(Note.id).outerjoin(RagIndexState, RagIndexState.note_id == Note.id)
+                    .where(Note.user_id == request.user_id, Note.deleted_at.is_(None),
+                           or_(RagIndexState.published_revision.is_(None),
+                               RagIndexState.published_profile.is_(None),
+                               *(~condition for condition in published()))).limit(1))
+            async with AsyncSessionLocal() as session:
+                if request.note_id:
+                    fallback = await session.scalar(stmt.where(Note.id == request.note_id).with_only_columns(
+                        func.substr(Note.content, 1, 800 if request.limit_note_excerpts else 2400))) or ""
+                elif (await session.scalar(stmt) or any(v.get("status") == "timeout"
+                      for v in retrieval.trace.get("channels", {}).values())):
+                    fallback = "部分笔记还在更新，请稍后重试。请勿推断库中没有相关内容。"
         context = build_context(
             request.question,
             reranked,
@@ -76,6 +92,6 @@ class LlamaIndexRagService:
         record_metric("rag_v2", "retrieve", duration_ms=elapsed_ms)
         return RagResult(
             context_mode="rag_v2_note" if request.note_id else "rag_v2_library",
-            context_text=context.text,
+            context_text=context.text or fallback,
             sources=sources,
         )
