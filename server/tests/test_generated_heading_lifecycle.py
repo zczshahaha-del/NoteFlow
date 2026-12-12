@@ -9,7 +9,8 @@ from fastapi import HTTPException
 
 from app.deps import CurrentUser
 from app.models.db import AgentCheckpoint, User, Note, NoteCategory, NoteVersion, NoteIndexJob, NoteDraft, NoteDraftSection, NoteDraftSectionVersion, NoteEditPreview
-from app.routers import agent, drafts, notes
+from app.routers import drafts, notes
+from app.services import agent_turn as agent
 from app.services import draft_save, draft_worker, note_write
 from app.services.heading_number_repair import repair_heading_numbers, content_hash
 from app.services import heading_number_repair

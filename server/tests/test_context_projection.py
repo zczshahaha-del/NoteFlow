@@ -2,7 +2,7 @@
 import unittest
 from pydantic import ValidationError
 from app.services.turn_planner import plan_from_llm_payload, validate_turn_plan, PlanResult
-from app.routers.agent import _context_plan_from_turn_plan, _draft_seed_from_plan
+from app.services.agent_turn import _context_plan_from_turn_plan, _draft_seed_from_plan
 from app.memory.planning import memory_read_plan_from_turn_plan
 
 

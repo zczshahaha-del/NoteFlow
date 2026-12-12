@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 from app.deps import CurrentUser
-from app.routers import agent
+from app.services import agent_turn as agent
 from app.schemas.agent import AgentChatPayload
 from app.services.turn_planner import PrimaryIntent, PlanResult, TurnPlan
 from app.models.db import ChatMessage
@@ -74,6 +74,11 @@ class ChatReplyRetryTest(unittest.IsolatedAsyncioTestCase):
             result = await agent_runtime.start_agent_run(AgentChatPayload(question="问题"), "u", "general_chat")
             run_id, session_id = result["run_id"], result["session_id"]
             self.assertTrue(await run_service.RunService().cancel("u", run_id, "user_cancelled"))
+            from app.services import agent_checkpoints
+            with patch.object(agent_checkpoints, "AsyncSessionLocal", sessions):
+                with self.assertRaises(agent_checkpoints.RunStopped):
+                    await agent_checkpoints.create_checkpoint(user_id="u", session_id=session_id,
+                        run_id=run_id, intent="note_draft_create", checkpoint_type="draft_workspace", payload={})
             committed = await agent_runtime.finish_agent_run(
                 user_id="u", session_id=session_id, run_id=run_id,
                 status="completed", answer="停止后迟到的回复",

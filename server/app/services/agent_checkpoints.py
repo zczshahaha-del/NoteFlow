@@ -220,6 +220,10 @@ async def settle_linked_checkpoints(
     return bool(changed)
 
 
+class RunStopped(Exception):
+    """A stopped run cannot publish another confirmation."""
+
+
 async def create_checkpoint(*, user_id: str, session_id: str, run_id: str, intent: str, checkpoint_type: str, payload: dict) -> dict:
     payload = dict(payload or {})
     payload["workingMemory"] = working_memory_payload(checkpoint_type, payload)
@@ -228,6 +232,9 @@ async def create_checkpoint(*, user_id: str, session_id: str, run_id: str, inten
         status="waiting_user_confirm", checkpoint_type=checkpoint_type, payload=payload,
     )
     async with AsyncSessionLocal() as db:
+        run = await RunRepository(db).get_run(user_id, run_id, for_update=True)
+        if not run or run.session_id != session_id or run.status != "running":
+            raise RunStopped()
         db.add(checkpoint)
         await db.commit()
         await db.refresh(checkpoint)
