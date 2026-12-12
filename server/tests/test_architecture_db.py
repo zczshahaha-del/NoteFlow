@@ -193,3 +193,61 @@ class ArchitectureDB(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as error:
             await page(second["nextCursor"])
         self.assertEqual(error.exception.status_code, 409)
+
+    async def test_delayed_rule_and_source_mapping(self):
+        from unittest.mock import patch
+        from fastapi import HTTPException
+        from app.config import cfg
+        from app.memory.gateway import MemoryGateway
+        from app.models.db import MemorySource
+        from app.providers.memory_registry import MEMORY_ENGINES
+        from app.routers import memory_console as console
+        from app.workers.outbox_worker import _process_one
+        from tests.test_memory_engine_boundary import ReferenceEngine
+
+        uid = await self.owner()
+        user = SimpleNamespace(id=uid)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class Provider(ReferenceEngine):
+            async def ensure_bank(self, owner, mission):
+                if not started.is_set():
+                    started.set()
+                    await release.wait()
+                await super().ensure_bank(owner, mission)
+
+        provider = Provider()
+        with (patch.dict(MEMORY_ENGINES, {"reference": lambda: provider}),
+              patch.object(cfg, "MEMORY_ENGINE", "reference")):
+            gateway = MemoryGateway(provider)
+            async with S.begin() as s:
+                stale = await gateway.enqueue_source(s, uid, "old", source_key="old",
+                                                     state={}, metadata={}, trace_id=None)
+            task = asyncio.create_task(_process_one())
+            try:
+                await asyncio.wait_for(started.wait(), 8)
+                self.assertEqual(engine.pool.checkedout(), 0)
+                change = console.RuleInput(mission="new rule", expectedVersion=1)
+                self.assertEqual(await asyncio.wait_for(console.rules(change, user), 3), {"version": 2})
+                with self.assertRaises(HTTPException) as conflict:
+                    await console.rules(change, user)
+                self.assertEqual(conflict.exception.status_code, 409)
+            finally:
+                release.set()
+                await task
+            self.assertEqual(provider.missions[uid], "new rule")
+            self.assertFalse(provider.documents)
+            async with S.begin() as s:
+                current = await gateway.enqueue_source(s, uid, "new", source_key="new",
+                    state={"ruleVersion": 2}, metadata={}, trace_id=None)
+            for _ in range(6):
+                if not await _process_one():
+                    break
+            async with S() as s:
+                self.assertNotEqual((await s.get(MemorySource, stale.id)).status, "stored")
+            detail = await console.source(current.id, user)
+            self.assertEqual(detail["document"], {"id": current.id, "content": "new"})
+            self.assertEqual(len(provider.documents), 1)
+            self.assertEqual((await console.overview(user))["history"][0]["version"], 1)
+            with self.assertRaises(HTTPException):
+                await console.source(current.id, SimpleNamespace(id=await self.owner()))

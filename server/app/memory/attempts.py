@@ -1,5 +1,7 @@
 """Three phases: take a snapshot, do provider work, validate and publish."""
+import asyncio
 from datetime import datetime, timedelta
+from weakref import WeakValueDictionary
 
 from sqlalchemy import select
 
@@ -13,11 +15,43 @@ from app.repositories.outbox import OutboxRepository, owns
 from app.utils import random_id
 
 
+_rule_locks = WeakValueDictionary()
+
+
+async def apply_current_rule(owner, provider):
+    # Serialize provider updates within this process. A delayed delivery
+    # always rereads the current mission, including after an external write.
+    async with _rule_locks.setdefault(owner, asyncio.Lock()):
+        async def read():
+            async with Session() as session:
+                _, state = await control(session, owner)
+                return state.get("ruleVersion", 1), effective_mission(state)
+
+        for _ in range(3):
+            version, mission = await read()
+            await provider.ensure_bank(owner, mission)
+            if (version, mission) == await read():
+                return mission
+        raise RuntimeError("memory rule changed repeatedly")
+
+
+async def sync_rules(claim):
+    if claim.user_id != claim.aggregate_id or not await uses_engine(claim.user_id):
+        raise ValueError("invalid memory rule target")
+    await apply_current_rule(claim.user_id, configured_engine())
+    async with Session.begin() as session:
+        await OutboxRepository(session).succeed(claim)
+
+
 class AttemptDocuments(Documents):
     def __init__(self, attempt, sources):
         super().__init__(configured_engine(attempt.engine))
         self.attempt = attempt
         self.bind(sources)
+
+    async def ensure_bank(self, owner, mission):
+        if owner != self.attempt.user_id or await apply_current_rule(owner, self.provider) != mission:
+            raise RuntimeError("memory rule changed")
 
     async def delete_source(self, owner, source_id):
         # Old retain logic deletes a prior document first. This attempt starts empty.

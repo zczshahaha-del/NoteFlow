@@ -36,6 +36,9 @@ async def _heartbeat(item):
 
 
 async def _dispatch(claim):
+    if claim.topic == "memory.rules.apply":
+        from app.memory.attempts import sync_rules
+        return await sync_rules(claim)
     if claim.topic == "memory.attempt.cleanup":
         from app.memory.attempts import cleanup
         return await cleanup(claim)

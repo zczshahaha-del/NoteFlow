@@ -100,6 +100,7 @@ class MemoryGateway:
                 return []
             # An index hit only nominates a source. Read governed facts from a
             # fresh SQL snapshot after the external calls (including concurrent deletion).
+            await session.close()
             has_legacy = any("claim" not in (s.metadata_json or {}) for s in sources.values())
             if query is not None:
                 hits = await self.engine.recall(user_id, query)

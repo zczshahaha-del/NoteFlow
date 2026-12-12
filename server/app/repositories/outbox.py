@@ -10,7 +10,7 @@ from app.models.db import IntegrationOutbox
 from app.utils import random_id
 
 MANAGED_MEMORY_TOPICS = frozenset({
-    "memory.attempt.cleanup", "memory.retain.requested", "memory.source.delete", "memory.legacy.review", "memory.chat.learn",
+    "memory.rules.apply", "memory.attempt.cleanup", "memory.retain.requested", "memory.source.delete", "memory.legacy.review", "memory.chat.learn",
 })
 
 

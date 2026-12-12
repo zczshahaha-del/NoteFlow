@@ -101,7 +101,7 @@ async def stage_hindsight_memories(
     pending = await session.scalar(
         select(IntegrationOutbox.id).where(
             IntegrationOutbox.user_id == user_id,
-            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete"]),
+            IntegrationOutbox.topic.in_(["memory.retain.requested", "memory.source.delete", "memory.rules.apply", "memory.attempt.cleanup"]),
             IntegrationOutbox.status.in_(["pending", "processing", "memory_pending", "memory_processing", "dead"]),
         ).limit(1)
     )
