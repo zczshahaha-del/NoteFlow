@@ -1,0 +1,50 @@
+.assistant{width:var(--right);max-width:33%;flex:none;border-left:1px solid var(--line);background:var(--tint)}
+.assistant-head{padding:0 14px 0 23px;gap:1px}
+.assistant-head strong{margin-left:8px;letter-spacing:.01em;font-size:16px}
+.chat-log{overflow:auto;flex:1;padding:24px clamp(17px,1.6vw,32px);overflow-wrap:anywhere;color:var(--body);font-size:15px;line-height:1.85}
+.bubble{width:fit-content;max-width:90%;margin:0 0 24px auto;padding:12px 16px;border-radius:16px 16px 4px 16px;background:var(--wash);line-height:1.75;color:var(--ink)}
+.reply{margin:0 0 25px}
+.reply p{margin:0 0 14px}
+.reply strong{color:var(--ink)}
+.reply small{display:block;margin:0 0 5px}
+.cite{background:var(--wash);color:var(--blue);font:600 11px/1 -apple-system,sans-serif;width:16px;height:16px;border-radius:5px;vertical-align:3px;margin-left:2px}
+.source{display:flex;gap:7px;color:var(--muted);font-size:12px;height:36px;max-width:100%;margin:15px 0 5px;border:1px solid var(--line);padding:0 9px;background:var(--paper);border-radius:8px}
+.source svg:first-child{color:var(--blue)}
+.source:hover,.cite:hover{border-color:var(--blue);color:var(--blue)}
+.chat-actions{display:flex;gap:2px;margin-left:-7px}
+.chat-actions .icon{color:var(--muted);height:31px;width:32px}
+.compose-area{position:relative;padding:10px 17px 18px}
+.composer{background:var(--paper);border:1px solid var(--edge);border-radius:17px;box-shadow:0 3px 12px #15325b08;padding:13px 12px 10px}
+.composer:focus-within{box-shadow:0 0 0 2px var(--wash);border-color:var(--blue)}
+.context{display:flex;align-items:center;width:max-content;max-width:100%;padding:0 1px 0 8px;gap:5px;background:var(--panel);border-radius:7px;color:var(--soft);font-size:12px;margin:0 0 7px 1px}
+.context svg:first-child{color:var(--blue)}
+.context .icon{width:26px;height:27px}
+.composer textarea{line-height:1.6;width:100%;font-size:15px;padding:4px;min-height:60px;max-height:180px;field-sizing:content}
+.composer-tools{gap:6px;margin-top:6px}
+.composer-tools .flat{font-size:13px;gap:6px;padding:0 5px}
+.send{background:var(--accent);color:#fff;border-radius:50%;width:34px;height:34px}
+.send:hover{background:#174da9;color:#fff}
+.send:disabled{opacity:.46}
+.modes{bottom:calc(100% - 2px);left:18px}
+.hello{padding:clamp(22px,8vh,125px) 2px 20px}
+.hello h2{font:800 25px/1.5 var(--serif);margin:16px 0 25px;color:var(--ink)}
+.hello button{display:flex;width:100%;justify-content:flex-start;border-bottom:1px solid var(--line);font-size:14px;gap:11px;height:50px}
+.hello button svg{color:var(--muted)}
+.hello button svg:last-child{margin-left:auto}
+.hello button:hover{color:var(--blue)}
+.interrupted{font-size:13px;color:var(--red);margin-bottom:8px}
+.brief{padding:18px 19px;border-radius:12px;border:1px solid var(--edge);background:var(--paper)}
+.brief h3{font:700 20px/1.5 var(--serif);margin:10px 0 14px}
+.brief small{display:flex;align-items:center;gap:6px;color:var(--blue)}
+.brief p{font-size:14px;margin:7px 0}
+.brief p span{font:italic 15px Georgia;color:var(--muted);margin-right:10px}
+.brief .action{width:100%;margin-top:16px}
+@media(max-width:979px){
+  .assistant-head{min-height:57px;padding:0 10px 0 18px}
+  .chat-log{padding:18px 21px}
+  .compose-area{padding:7px 12px max(14px,env(safe-area-inset-bottom))}
+  .composer textarea{font-size:16px;min-height:42px;max-height:20dvh}
+  .composer .send{width:39px;height:39px}
+  .chat-actions .icon{width:40px;height:40px}
+}
+@media(max-height:530px){.context{display:none}.composer textarea{height:36px;min-height:30px}.composer{padding:6px 10px}.compose-area{padding:6px 12px}}

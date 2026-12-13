@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-src 'self'">
+<title>知流 · 手机版预览</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;display:flex;background:#f2f5fa;color:#19253d;font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+aside{width:290px;height:100dvh;background:white;padding:28px 22px;display:flex;flex-direction:column;gap:20px;border-right:1px solid #dee4ef}
+h1{margin:0 8px;font:800 25px/1.4 "Songti SC",serif}
+h1 small{font:400 14px -apple-system,sans-serif;margin-left:14px;color:#647288}
+h2{font-size:13px;color:#65758a;margin:18px 7px 10px;font-weight:500}
+h2:first-child{margin-top:2px}
+button{border:none;border-radius:7px;background:none;cursor:pointer;color:inherit;font:inherit;text-align:left;padding:8px}
+button:hover{background:#f3f6fa}
+button[aria-pressed=true]{color:#255bc4;background:#e6eefc}
+nav{display:flex;gap:4px;justify-content:space-between}
+nav button{flex:1;border:1px solid #e4eaf1;text-align:center;font-size:13px}
+section{flex:1;overflow:auto;scrollbar-width:thin}
+section div{display:grid;grid-template-columns:1fr 1fr;gap:2px}
+main{flex:1;position:relative;min-width:0;overflow:hidden}
+iframe{position:absolute;left:50%;top:50%;border:none;background:white;box-shadow:0 0 0 8px #1c2636,0 24px 66px #12244126;border-radius:26px;transform-origin:center}
+p{margin:0 8px;color:#65758a;font-size:12px}
+@media(max-width:750px){body{flex-direction:column;height:100dvh}aside{width:100%;height:auto;padding:8px;gap:5px}nav{max-width:100%;width:100%;margin:auto}nav button{padding:4px}section{display:flex}section div{display:flex}section button{white-space:nowrap;padding:5px 8px}h1,h2,p{display:none}iframe{border-radius:14px;box-shadow:0 0 0 3px #1c2636}}
+</style>
+<aside>
+  <h1>知流<small>手机预览</small></h1>
+  <nav><button>320</button><button aria-pressed="true">390</button><button>430</button></nav>
+  <section></section>
+  <p>用示例数据体验交互。切换左侧场景会重新载入示例。</p>
+</aside>
+<main><iframe sandbox="allow-scripts" title="手机版知流"></iframe></main>
+<script>
+const groups=/*GROUPS*/[]
+const html=/*PREVIEW*/""
+const frame=document.querySelector('iframe')
+const main=document.querySelector('main')
+const section=document.querySelector('section')
+let width=390
+function size(){
+ const height={320:568,390:844,430:932}[width]
+ const scale=Math.min(1,(main.clientHeight-52)/height,(main.clientWidth-32)/width)
+ frame.width=width
+ frame.height=height
+ frame.style.transform='translate(-50%, -50%) scale('+scale+')'
+}
+function openScene(scene){
+  if(navigator.userActivation?.isActive)frame.focus()
+  frame.srcdoc=html.replace('window.start="login"', 'window.start="'+scene+'"')
+  select(scene)
+}
+function select(scene){
+  for (const button of section.querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.id===scene))
+}
+for(const [title,_,items] of groups){
+ const heading=document.createElement('h2')
+ heading.textContent=title
+ const block=document.createElement('div')
+ section.append(heading,block)
+ for(const [id,label] of Object.entries(items)){
+   const b=document.createElement('button')
+   b.dataset.id=id
+   b.textContent=label
+   b.onclick=()=>openScene(id)
+   block.append(b)
+ }
+}
+for (const b of document.querySelectorAll('nav button')){
+ b.onclick=()=>{
+   width=Number(b.textContent)
+   for (const choice of document.querySelectorAll('nav button'))choice.setAttribute('aria-pressed',String(choice===b))
+   size()
+ }
+}
+addEventListener('message',event=>{if(event.source===frame.contentWindow&&event.data?.scene)select(event.data.scene)})
+addEventListener('resize',size)
+size()
+openScene('login')
+</script>
+</html>
