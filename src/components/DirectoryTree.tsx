@@ -578,7 +578,7 @@ type DirectoryTreeProps = {
   active?: boolean;
   hideCollapseControl?: boolean;
   collapseControlSlot?: React.ReactNode;
-} & Pick<AccountMenuProps, "themeMode" | "onThemeModeChange" | "userEmail" | "userEmailVerified" | "userName" | "onEmailChanged" | "onSignOut">;
+} & Pick<AccountMenuProps, "themeMode" | "onThemeModeChange" | "userEmail" | "userEmailVerified" | "userName" | "onEmailChanged" | "onDisplayNameChanged" | "onSignOut">;
 
 export default function DirectoryTree({
   pinned,
@@ -589,6 +589,7 @@ export default function DirectoryTree({
   userEmailVerified,
   userName,
   onEmailChanged,
+  onDisplayNameChanged,
   onSignOut,
   onFileOpen,
   searchShortcutEnabled = true,
@@ -1136,6 +1137,7 @@ export default function DirectoryTree({
           userEmailVerified={userEmailVerified}
           userName={userName}
           onEmailChanged={onEmailChanged}
+          onDisplayNameChanged={onDisplayNameChanged}
           onSignOut={onSignOut}
           trashCount={deletedNotes.length}
         />

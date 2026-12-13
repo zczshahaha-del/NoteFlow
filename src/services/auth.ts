@@ -25,6 +25,8 @@ export class EmailCodeRequestError extends Error {
   }
 }
 
+export type AuthDisplayName = Pick<AuthUser, "id" | "displayName">;
+
 interface AuthPayload {
   email: string;
   password: string;
@@ -50,7 +52,7 @@ function cacheAuthSession(session: AuthSession): void {
   } catch {}
 }
 
-function loadCachedAuthSession(): AuthSession | null {
+function readCachedAuthSession(): CachedAuthSession | null {
   try {
     if (typeof localStorage === "undefined") return null;
     const raw = localStorage.getItem(CACHED_AUTH_SESSION_KEY);
@@ -60,7 +62,7 @@ function loadCachedAuthSession(): AuthSession | null {
       localStorage.removeItem(CACHED_AUTH_SESSION_KEY);
       return null;
     }
-    return cached.session;
+    return cached;
   } catch {
     return null;
   }
@@ -150,6 +152,22 @@ export async function confirmEmailChange(email: string, code: string): Promise<A
   return session;
 }
 
+export async function changeDisplayName(displayName: string): Promise<AuthDisplayName> {
+  const response = await apiFetch("/api/auth/me", {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ displayName }),
+  });
+  if (!response.ok) throw new Error(await readApiError(response));
+  const profile = await readApiJson<AuthDisplayName>(response);
+  const cached = readCachedAuthSession();
+  if (cached?.session.user.id === profile.id) {
+    cached.session.user.displayName = profile.displayName;
+    try { localStorage.setItem(CACHED_AUTH_SESSION_KEY, JSON.stringify(cached)); } catch {}
+  }
+  return profile;
+}
+
 export async function loadCurrentSession(signal?: AbortSignal): Promise<AuthSession | null> {
   try {
     const response = await apiFetch("/api/auth/me", { signal });
@@ -165,7 +183,7 @@ export async function loadCurrentSession(signal?: AbortSignal): Promise<AuthSess
     return session;
   } catch (error) {
     if (signal?.aborted) throw error;
-    const cachedSession = loadCachedAuthSession();
+    const cachedSession = readCachedAuthSession()?.session;
     if (cachedSession) return cachedSession;
     throw error;
   }
