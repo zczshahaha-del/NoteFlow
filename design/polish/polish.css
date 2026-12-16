@@ -1,0 +1,960 @@
+/* Presentation only. The original controls, DOM, keyboard targets and motion own interaction. */
+@media not (forced-colors: active) {
+  :root,
+  .nf-settings-system[data-theme='light'] {
+    --nf-ui-background: #f4f4f1;
+    --nf-ui-surface: #f7f7f5;
+    --nf-ui-canvas: #fff;
+    --nf-ui-soft: #eff0ee;
+    --nf-ui-selected: #e9edee;
+    --nf-ui-text: #20272d;
+    --nf-ui-muted: #677078;
+    --nf-ui-icon: #828c94;
+    --nf-ui-line: #e4e7e7;
+    --nf-ui-focus: #5482a0;
+    --nf-ui-accent: #397799;
+    --nf-ui-accent-text: #255f80;
+    --nf-ui-accent-soft: #e1eef5;
+    --nf-ui-text-selection: #c5e1f2;
+    --body-ink: #353c42;
+    --subtle-ink: #54616c;
+    --favorite: #ba8537;
+    --hairline: #192c3c0e;
+    --highlight: #ffffffce;
+    --tint: #f3f7fa;
+    --shade: 30 46 62;
+    --elevation: 0.1;
+  }
+  :root.theme-dark,
+  .nf-settings-system[data-theme='dark'] {
+    --nf-ui-background: #121920;
+    --nf-ui-surface: #19222c;
+    --nf-ui-canvas: #1f2933;
+    --nf-ui-soft: #27333f;
+    --nf-ui-selected: #2f3e4a;
+    --nf-ui-text: #edf2f6;
+    --nf-ui-muted: #a2b2bf;
+    --nf-ui-icon: #92a3b3;
+    --nf-ui-line: #34414c;
+    --nf-ui-accent: #407fa0;
+    --nf-ui-accent-text: #a2d7f1;
+    --nf-ui-accent-soft: #284456;
+    --nf-ui-text-selection: #395f78;
+    --body-ink: #d4dee6;
+    --subtle-ink: #b0beca;
+    --favorite: #ebbd70;
+    --hairline: #c1ddff11;
+    --highlight: #ffffff10;
+    --tint: #233441;
+    --shade: 1 7 15;
+    --elevation: 0.31;
+  }
+  :root,
+  .nf-settings-system[data-theme] {
+    --color-jelly-text: var(--nf-ui-text);
+    --color-jelly-text-soft: var(--subtle-ink);
+    --color-jelly-text-muted: var(--nf-ui-muted);
+    --color-jelly-border: var(--nf-ui-line);
+    --color-jelly-card: var(--nf-ui-canvas);
+    --color-jelly-surface: var(--nf-ui-surface);
+    --nf-ui-shadow-compact:
+      0 2px 4px rgb(var(--shade) / calc(var(--elevation) * 0.4)),
+      0 6px 18px -6px rgb(var(--shade) / var(--elevation));
+    --nf-ui-shadow-menu:
+      inset 0 1px var(--highlight), 0 2px 4px -1px rgb(var(--shade) / calc(var(--elevation) * 0.6)),
+      0 12px 30px -7px rgb(var(--shade) / calc(var(--elevation) * 1.4));
+    --nf-ui-shadow-dialog:
+      inset 0 1px var(--highlight), 0 4px 10px -5px rgb(var(--shade) / var(--elevation)),
+      0 22px 72px -16px rgb(var(--shade) / calc(var(--elevation) * 2));
+    --press-face: linear-gradient(178deg, #ffffff15, transparent 55%, #102b420d);
+    --press-edge: inset 0 0 0 1px #16344c24, inset 0 2px #ffffff1c, 0 2px 4px -1px #244e6c26;
+    --nf-title-size: 38px;
+    --nf-heading-size: 23px;
+    --nf-body-leading: 1.85;
+  }
+
+  /* Library. Keep the same row hit areas, indent guides and expanding folders. */
+  .app-frame .directory-tree[data-expanded='true'] {
+    background:
+      linear-gradient(165deg, color-mix(in srgb, var(--nf-ui-canvas) 44%, transparent), transparent 42%),
+      var(--nf-ui-surface) !important;
+    border-color: var(--nf-ui-line);
+  }
+  .directory-tree .directory-library-title {
+    font-weight: 650;
+    letter-spacing: 0.015em;
+  }
+  .directory-tree :has(> .directory-library-title) > svg {
+    color: var(--nf-ui-accent-text);
+    stroke-width: 1.8;
+  }
+  .directory-tree .directory-node-list {
+    --directory-row-text: var(--body-ink);
+    --directory-row-icon: var(--nf-ui-icon);
+    --directory-row-hover: color-mix(in srgb, var(--nf-ui-text) 4%, transparent);
+    --directory-guide-color: color-mix(in srgb, var(--nf-ui-text) 13%, transparent);
+    --directory-row-selected: var(--nf-ui-accent-soft);
+  }
+  .app-frame .directory-tree .directory-favorites-title {
+    color: var(--nf-ui-muted);
+    font-weight: 550;
+    font-size: 12px;
+    letter-spacing: 0.04em;
+  }
+  .directory-tree .directory-node-row[data-folder] {
+    color: var(--nf-ui-text);
+    font-weight: 550;
+  }
+  .directory-tree .directory-node-row[data-folder] .directory-node-icon {
+    color: var(--subtle-ink);
+    fill: color-mix(in srgb, currentColor 8%, transparent);
+  }
+  .directory-tree .directory-node-open[aria-expanded='true'] .directory-node-icon {
+    color: var(--nf-ui-accent-text);
+    fill: color-mix(in srgb, var(--nf-ui-accent) 13%, transparent);
+  }
+  .directory-tree .directory-node-icon {
+    stroke-width: 1.55;
+  }
+  .directory-tree .directory-node-row .directory-node-star {
+    color: var(--favorite);
+  }
+  .directory-tree .directory-node-row[data-selected] .directory-node-open {
+    font-weight: 590;
+  }
+  .directory-tree .directory-node-row[data-selected] .directory-node-icon {
+    stroke-width: 1.8;
+    fill: color-mix(in srgb, var(--nf-ui-canvas) 68%, transparent);
+  }
+  .directory-tree .directory-node-branch .directory-node-row[data-selected]::before {
+    background: linear-gradient(
+      102deg,
+      var(--directory-row-selected),
+      color-mix(in srgb, var(--directory-row-selected) 72%, var(--nf-ui-surface))
+    );
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
+  .directory-node-branch .directory-node-row[data-selected]::after {
+    content: '';
+    position: absolute;
+    left: 15px;
+    top: 24%;
+    bottom: 24%;
+    width: 3px;
+    border-radius: 3px;
+    background: var(--nf-ui-accent);
+    pointer-events: none;
+  }
+  .directory-tree .directory-node-more:hover {
+    background-color: var(--hairline);
+  }
+  .nf-settings-system .nf-avatar {
+    background: linear-gradient(145deg, #d78e7f, #b96560);
+    font-weight: 500;
+    box-shadow:
+      inset 0 0 0 1px #70382b29,
+      inset 0 2px #ffffff30,
+      0 1px 3px #8c48331f;
+  }
+  /* On narrow panels reclaim the gutter of the invisible overflow action. */
+  .directory-tree .directory-node-list {
+    container-type: inline-size;
+  }
+  @container (max-width:216px) {
+    .directory-tree .directory-node-row {
+      padding-inline: 3px;
+    }
+    .directory-tree .directory-node-open:not(.directory-favorite-link) {
+      gap: 5px;
+      padding-left: 3px;
+    }
+    .directory-tree .directory-node-branch .directory-node-slot {
+      width: 8px;
+    }
+    .directory-tree .directory-node-branch .directory-node-row::before {
+      inset-inline-start: 10px;
+    }
+    .directory-tree .directory-node-branch .directory-node-row[data-selected]::after {
+      left: 4px;
+    }
+    .directory-tree .directory-node-branch::before {
+      inset-inline-start: calc(var(--directory-branch-indent) + 25px);
+    }
+    .directory-tree .directory-node-more {
+      width: 22px;
+    }
+    .directory-tree .directory-node-branch .directory-node-row:not([data-folder]) .directory-node-name {
+      font-size: 13px;
+    }
+    .directory-tree .directory-node-row[data-selected] .directory-node-open {
+      font-weight: 540;
+    }
+    .directory-tree .directory-node-name {
+      letter-spacing: -0.018em;
+    }
+  }
+
+  /* Page and type. Shared reading styles also apply in review and drafts. */
+  :root .document-canvas,
+  :root .document-canvas .document-scroll {
+    background: var(--nf-ui-canvas) !important;
+  }
+  .document-canvas .document-header {
+    margin-bottom: 24px;
+  }
+  .document-canvas .document-header[data-title-mode='document'] .document-title {
+    letter-spacing: -0.026em !important;
+    font-weight: 680 !important;
+    caret-color: var(--nf-ui-accent);
+  }
+  .document-canvas .document-header .document-meta-row {
+    margin-top: 8px !important;
+    letter-spacing: 0.016em;
+    font-variant-numeric: tabular-nums;
+  }
+  .document-meta-date {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .document-meta-date::before {
+    content: '';
+    width: 13px;
+    height: 13px;
+    box-sizing: border-box;
+    border: 1.25px solid currentColor;
+    background:
+      linear-gradient(currentColor, currentColor) 49% 30%/1px 4px no-repeat,
+      linear-gradient(28deg, transparent 43%, currentColor 44% 63%, transparent 64%) 86% 65%/4px 3px no-repeat;
+    border-radius: 50%;
+    opacity: 0.88;
+  }
+  :root :is(.document-canvas.nf-prose-refined .note-content, .note-content.nf-reading-prose) {
+    --prose-ink: var(--body-ink);
+    --prose-code: #f6f7f8;
+    --prose-inline: #eeeef0;
+    --prose-inline-ink: #aa4340;
+    --prose-operator: #626f7b;
+    --prose-blue: #146595;
+    --prose-green: #337250;
+    --prose-pink: #a03c61;
+    --prose-number: #84519a;
+    --prose-comment: #697684;
+    --prose-line: var(--nf-ui-line);
+    --prose-control-surface: var(--nf-ui-canvas);
+    --prose-control-line: var(--nf-ui-line);
+    caret-color: var(--nf-ui-accent-text);
+  }
+  :root.theme-dark :is(.document-canvas.nf-prose-refined .note-content, .note-content.nf-reading-prose) {
+    --prose-code: #17202a;
+    --prose-inline: #34414e;
+    --prose-inline-ink: #ffafa1;
+    --prose-operator: #9cacc1;
+    --prose-blue: #88c9f1;
+    --prose-green: #93d3a8;
+    --prose-pink: #ff9fb3;
+    --prose-number: #d2aff2;
+    --prose-comment: #a0b3c3;
+  }
+  :root :is(.document-canvas.nf-prose-refined .note-content, .note-content.nf-reading-prose) {
+    & :is(h1, h2, h3, h4, h5, h6, strong) {
+      color: var(--nf-ui-text) !important;
+    }
+    & h2:not(:first-child) {
+      margin-block: 36px 14px !important;
+      font-weight: 640 !important;
+      scroll-margin-top: 32px;
+    }
+    & h3 {
+      margin-block: 28px 12px !important;
+    }
+    & :is(p, li) {
+      text-wrap: pretty;
+      letter-spacing: 0.012em;
+    }
+    & li::marker {
+      color: var(--nf-ui-accent-text) !important;
+      font-weight: 550 !important;
+    }
+    & blockquote {
+      border-left: 3px solid color-mix(in srgb, var(--nf-ui-accent) 61%, var(--nf-ui-line)) !important;
+      border-radius: 2px 9px 9px 2px !important;
+      background: linear-gradient(
+        100deg,
+        var(--tint),
+        color-mix(in srgb, var(--tint) 52%, transparent)
+      ) !important;
+      padding: 12px 18px !important;
+      color: var(--subtle-ink) !important;
+      & p {
+        font-size: 15px !important;
+      }
+    }
+    & :not(pre) > code {
+      box-shadow: inset 0 0 0 1px var(--hairline);
+      font-size: 0.89em !important;
+      border-radius: 5px !important;
+    }
+    & .code-block {
+      border-radius: 13px !important;
+      box-shadow: inset 0 0 0 1px var(--hairline) !important;
+      & pre {
+        background: transparent !important;
+        padding: 46px 20px 20px !important;
+      }
+      & pre code {
+        font-size: 13.6px !important;
+        line-height: 1.63 !important;
+        letter-spacing: 0;
+      }
+      & .code-toolbar-actions {
+        box-shadow: var(--nf-ui-shadow-compact) !important;
+      }
+    }
+    & .code-block[data-language]::before {
+      content: attr(data-language) !important;
+      display: block !important;
+      pointer-events: none;
+      position: absolute;
+      left: 20px;
+      top: 13px;
+      max-width: 45%;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      color: var(--subtle-ink);
+      text-transform: uppercase;
+      font: 600 10.5px/18px var(--nf-font-mono);
+      letter-spacing: 0.1em;
+    }
+    & :is(th, td) {
+      border-color: var(--prose-line) !important;
+      font-variant-numeric: tabular-nums;
+      padding: 10px 14px !important;
+    }
+    & th {
+      background: var(--tint) !important;
+      color: var(--nf-ui-accent-text) !important;
+    }
+    & tr:hover td:not(.selectedCell) {
+      background-color: color-mix(in srgb, var(--tint) 68%, transparent) !important;
+    }
+    & :is(th, td) p {
+      font-size: 14.5px !important;
+      line-height: 1.7 !important;
+    }
+  }
+  .app-frame.stable-workspace-layout .chapter-rail {
+    right: 4px;
+  }
+  .app-frame .chapter-rail-tick {
+    border-radius: 4px;
+    background: var(--nf-ui-icon);
+    opacity: 0.45;
+  }
+  .app-frame .chapter-rail-tick.is-active {
+    background: var(--nf-ui-accent-text);
+    opacity: 1;
+    box-shadow: 0 0 0 0.5px var(--nf-ui-accent-text);
+  }
+  .app-frame .chapter-rail-item.is-active {
+    background: var(--tint);
+    color: var(--nf-ui-accent-text);
+  }
+  .app-frame .ai-orb-launcher {
+    color: var(--nf-ui-accent-text);
+    border-color: color-mix(in srgb, var(--nf-ui-accent) 21%, var(--nf-ui-line));
+    background: linear-gradient(150deg, var(--nf-ui-canvas) 28%, var(--nf-ui-accent-soft));
+    box-shadow:
+      inset 0 0 0 2px var(--highlight),
+      0 2px 4px var(--hairline),
+      0 8px 22px -4px #23628d33;
+  }
+  .app-frame .ai-orb-launcher svg {
+    fill: color-mix(in srgb, var(--nf-ui-accent) 21%, transparent);
+  }
+  .app-frame .ai-orb-launcher:hover {
+    color: var(--nf-ui-accent-ink);
+    background: var(--nf-ui-accent);
+    box-shadow:
+      var(--press-edge),
+      0 6px 18px #226a9738;
+  }
+  @media (max-width: 767px) {
+    .app-frame .mobile-note-header {
+      border-bottom: 1px solid var(--nf-ui-line);
+      background: var(--nf-ui-canvas);
+    }
+    .mobile-note-header .mobile-note-name {
+      color: var(--body-ink);
+      font-weight: 520;
+    }
+    .app-frame .document-canvas .document-scroll {
+      padding: 26px 22px 110px !important;
+    }
+    .app-frame .document-canvas .note-page {
+      width: 100% !important;
+    }
+    .app-frame .document-canvas .document-header[data-title-mode='document'] .document-title {
+      font-size: clamp(26px, 7.4vw, 32px) !important;
+    }
+    .app-frame .document-canvas {
+      --nf-heading-size: 21px;
+      --nf-body-leading: 1.78;
+    }
+    :root .app-frame .document-canvas .note-content .code-block pre {
+      padding: 42px 14px 16px !important;
+    }
+    :root .app-frame .document-canvas .note-content .code-block pre.code-pre code {
+      font-size: 12.5px !important;
+    }
+    :root .app-frame .document-canvas .note-content .code-block[data-language]::before {
+      left: 14px;
+    }
+    .app-frame .document-canvas .note-content :is(th, td) {
+      padding: 8px !important;
+    }
+  }
+}
+
+/* Same entrance choreography and input geometry. The page light is independent
+   from the actor, so pulling the fabric still moves everything on it. */
+@media not (forced-colors: active) {
+  #cloth-character-login.login-page {
+    --page-bg: #f3f3f0;
+    --page-paper: #fffefa;
+    --page-soft: #5e696e;
+    --light: #fffef9;
+    --bounce: #d7e3e9;
+    --glow: rgb(255 255 255 / 0.67);
+    --cast: rgb(55 78 90 / 0.12);
+    background:
+      radial-gradient(ellipse 73% 75% at 29% 26%, var(--light), transparent 91%),
+      linear-gradient(140deg, var(--page-bg) 40%, color-mix(in srgb, var(--page-bg) 48%, var(--bounce)));
+  }
+  :root.theme-dark #cloth-character-login.login-page {
+    --page-bg: #131d27;
+    --page-paper: #263440;
+    --page-soft: #b6c6d1;
+    --light: #263848;
+    --bounce: #263c4a;
+    --glow: rgb(138 175 201 / 0.055);
+    --cast: #03080e7a;
+  }
+  #cloth-character-login.login-page::before {
+    background:
+      radial-gradient(
+        ellipse min(42vw, 445px) 32px at 50% calc(50% + 211px * var(--cl-display-scale)),
+        var(--cast),
+        transparent
+      ),
+      linear-gradient(
+        122deg,
+        transparent 13%,
+        var(--glow) 20%,
+        transparent 25%,
+        var(--glow) 34%,
+        transparent 40%
+      ),
+      radial-gradient(ellipse 46% 62% at 52% 48%, var(--light), transparent 92%);
+  }
+  #cloth-character-login .site-brand {
+    letter-spacing: -0.028em;
+    font-family: 'Songti SC', Georgia, serif;
+    font-weight: 600;
+  }
+  #cloth-character-login .site-brand span {
+    margin-left: 2px;
+  }
+  #cloth-character-login .cl-scene {
+    --cl-thread: color-mix(in srgb, var(--page-soft) 38%, var(--page-paper));
+    --cl-paper: var(--page-paper);
+    --cl-soft: var(--page-soft);
+    --cl-button: #326f92;
+    --cl-metal: #b09a73;
+    --cl-knit: #628ca5;
+    --cl-knit-shade: #416981;
+    --cl-scarf: #bf9769;
+    --cl-focus: var(--nf-ui-accent-text);
+  }
+  #cloth-character-login .cl-code {
+    letter-spacing: 0.16em;
+  }
+  #cloth-character-login .cl-code::placeholder {
+    letter-spacing: 0;
+  }
+  #cloth-character-login .cl-field {
+    transition:
+      border-color 0.16s ease,
+      box-shadow 0.16s ease;
+  }
+  #cloth-character-login .cl-field:focus-within {
+    box-shadow: 0 0.5px var(--cl-focus);
+  }
+  #cloth-character-login .cl-input {
+    caret-color: var(--cl-focus);
+  }
+  #cloth-character-login .auth-options .auth-text {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--nf-ui-accent-text);
+  }
+  #cloth-character-login .auth-options {
+    gap: 0 10px;
+  }
+  #cloth-character-login .auth-options .auth-text + .auth-text {
+    position: relative;
+  }
+  #cloth-character-login .auth-options .auth-text + .auth-text::before {
+    content: '';
+    position: absolute;
+    left: -5px;
+    top: calc(50% - 5px);
+    height: 10px;
+    width: 1px;
+    background: var(--cl-thread);
+  }
+  #cloth-character-login .cl-enter {
+    border-radius: 10px;
+    transition: box-shadow 0.16s ease;
+  }
+  #cloth-character-login .cl-enter:enabled:hover {
+    box-shadow:
+      inset 0 0 0 60px #e4f5ff10,
+      0 4px 10px #23537626;
+  }
+  #cloth-character-login .cl-enter:enabled:active {
+    box-shadow: inset 0 2px 10px #132f4942;
+  }
+  #cloth-character-login[data-renderer='fallback'] .cl-form {
+    border-radius: 12px;
+    box-shadow: var(--nf-ui-shadow-dialog);
+  }
+}
+
+@media not (forced-colors: active) {
+  /* Layering and focus across the existing menus and dialogs. */
+  :root
+    :is(
+      .nf-soft-menu,
+      .nf-account-popover,
+      .nf-history-menu,
+      .nf-chat-mode-menu,
+      .nf-memory-menu,
+      .nf-edit-auxiliary,
+      .nf-draft-requirements,
+      .chapter-rail-panel,
+      .nf-selection-edit,
+      .selection-toolbar-extra,
+      .tiptap-selection-toolbar
+    ) {
+    background: var(--nf-ui-canvas);
+    border-color: var(--nf-ui-line);
+    box-shadow: var(--nf-ui-shadow-menu);
+  }
+  :root :is(.nf-soft-menu-item, .nf-menu-item, .nf-chat-mode-option, .nf-history-item, .chapter-rail-item) {
+    border-radius: 8px;
+  }
+  :root
+    :is(.nf-soft-menu-item, .nf-menu-item, .nf-memory-menu button):not(:disabled):not(.nf-danger):not(
+      .nf-account-signout
+    ):hover {
+    background-color: var(--tint);
+    color: var(--nf-ui-accent-text);
+  }
+  :root
+    :is(
+      .nf-library-search .nf-search-dialog,
+      .panel-surface[role='dialog'],
+      .nf-settings-system .nf-dialog,
+      .nf-draft-workspace .nf-draft-panel,
+      .nf-draft-workspace .nf-draft-shell
+    ) {
+    border-color: var(--hairline);
+    background-color: var(--nf-ui-canvas);
+    box-shadow: var(--nf-ui-shadow-dialog);
+  }
+  :root :is(.nf-overlay, .nf-search-backdrop, .nf-draft-workspace .nf-draft-backdrop) {
+    background-color: rgb(var(--shade) / calc(0.08 + var(--elevation)));
+    backdrop-filter: blur(4px);
+  }
+  :root .panel-surface[role='dialog'] :is(header, footer) {
+    background: var(--nf-ui-surface);
+  }
+  :root .panel-surface[role='dialog'] button[aria-pressed='true'] {
+    background: var(--nf-ui-accent-soft);
+    border-color: color-mix(in srgb, var(--nf-ui-accent) 26%, transparent);
+  }
+  :root
+    :is(
+      .ui-button-primary,
+      .nf-button.nf-primary,
+      .nf-draft-action.nf-draft-primary,
+      .nf-edit-button.nf-edit-primary,
+      .nf-chat-send
+    ):enabled {
+    background-image: var(--press-face);
+    box-shadow: var(--press-edge);
+    font-weight: 550;
+  }
+  :root
+    :is(
+      .nf-selection-edit-input,
+      .nf-input,
+      .nf-draft-revision,
+      .nf-draft-inline-entry,
+      .nf-edit-composer,
+      .nf-draft-field:not(.nf-draft-inline-field, [id='draft-section-instruction']),
+      .panel-surface .ui-input
+    ) {
+    background: var(--nf-ui-surface);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+    caret-color: var(--nf-ui-accent-text);
+  }
+  :root
+    :is(
+      .nf-selection-edit-input,
+      .nf-input,
+      .nf-draft-revision,
+      .nf-draft-inline-entry,
+      .nf-edit-composer,
+      .nf-draft-field:not(.nf-draft-inline-field, [id='draft-section-instruction']),
+      .panel-surface .ui-input
+    ):focus-within {
+    background: var(--nf-ui-canvas);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--nf-ui-accent) 63%, transparent),
+      0 0 0 3px var(--tint);
+  }
+  .app-frame .document-empty-state {
+    background: radial-gradient(ellipse 28% 34% at center, var(--tint), transparent), var(--nf-ui-canvas);
+  }
+  .directory-tree .empty-state button {
+    box-shadow: var(--nf-ui-shadow-compact);
+    color: var(--nf-ui-accent-text);
+  }
+  .nf-library-search .nf-search-input {
+    font-size: 16px;
+    caret-color: var(--nf-ui-accent);
+  }
+  .nf-library-search .nf-search-scope[aria-pressed='true'],
+  .nf-ai-conversation .nf-chat-mode-option[aria-selected='true'] {
+    background: var(--nf-ui-accent-soft);
+    color: var(--nf-ui-accent-text);
+    font-weight: 580;
+  }
+  .nf-library-search .nf-search-result[aria-selected='true'] {
+    background: var(--tint);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
+  .nf-library-search .nf-search-result[aria-selected='true'] .nf-search-file {
+    color: var(--nf-ui-accent-text);
+  }
+  .nf-library-search .nf-search-result .nf-search-highlight {
+    background: color-mix(in srgb, var(--favorite) 21%, transparent);
+    color: var(--nf-ui-text);
+    border-radius: 4px;
+    box-shadow: inset 0 -1px color-mix(in srgb, var(--favorite) 32%, transparent);
+  }
+  .nf-library-search .nf-search-location {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  :root .tiptap-selection-toolbar {
+    --nf-selection-icon: var(--subtle-ink);
+    --nf-selection-blue: var(--nf-ui-accent-text);
+    --nf-selection-active: var(--nf-ui-accent-soft);
+    --nf-selection-hover: var(--nf-ui-soft);
+    --nf-selection-divider: var(--nf-ui-line);
+  }
+  :root .tiptap-selection-toolbar .selection-ai-button,
+  .nf-selection-edit .nf-selection-edit-action {
+    color: var(--nf-ui-accent-text);
+    background: var(--tint);
+    font-weight: 550;
+  }
+  :root .nf-selection-edit .nf-selection-edit-result-copy {
+    color: var(--body-ink);
+    line-height: 1.8;
+  }
+
+  /* Conversation: give citations and the source chip the same color treatment. */
+  :root .nf-ai-conversation {
+    --nf-chat-focus: var(--nf-ui-focus);
+    background: var(--nf-ui-canvas);
+  }
+  .nf-ai-conversation .nf-chat-message--user {
+    background: linear-gradient(
+      125deg,
+      var(--tint),
+      color-mix(in srgb, var(--tint) 60%, var(--nf-ui-accent-soft))
+    );
+    color: var(--body-ink);
+    border-radius: 17px 17px 5px 17px;
+    line-height: 1.75;
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
+  .nf-ai-conversation .chat-markdown {
+    color: var(--body-ink);
+    line-height: 1.8;
+  }
+  .nf-ai-conversation .chat-markdown p:has(> strong:only-child) {
+    margin-top: 16px;
+    margin-bottom: 5px;
+  }
+  .nf-ai-conversation .chat-markdown strong {
+    font-weight: 630;
+    color: var(--nf-ui-text);
+  }
+  .nf-ai-conversation [data-chat-citation] {
+    background: var(--nf-ui-accent-soft);
+    color: var(--nf-ui-accent-text);
+  }
+  .nf-ai-conversation .nf-chat-message--assistant > div:has(button[title^='打开原文']) {
+    margin-top: 16px;
+    padding: 10px 14px;
+    border: 1px solid var(--nf-ui-line);
+    border-radius: 12px;
+    background: linear-gradient(112deg, var(--tint), var(--nf-ui-canvas) 84%);
+  }
+  .nf-ai-conversation button[title^='打开原文'] {
+    color: var(--nf-ui-accent-text);
+    font-weight: 500;
+  }
+  .nf-ai-conversation .nf-chat-composer {
+    background: var(--nf-ui-canvas);
+    border: 1px solid color-mix(in srgb, var(--nf-ui-icon) 38%, transparent);
+    border-radius: 18px;
+    box-shadow: var(--nf-ui-shadow-compact);
+    transition:
+      border-color var(--nf-motion-feedback),
+      box-shadow var(--nf-motion-feedback);
+  }
+  .nf-ai-conversation .nf-chat-composer:focus-within {
+    border-color: var(--nf-ui-focus);
+    box-shadow:
+      0 0 0 3px var(--tint),
+      var(--nf-ui-shadow-compact);
+  }
+  .nf-ai-conversation .nf-chat-attachment {
+    color: var(--nf-ui-accent-text);
+    background: var(--nf-ui-accent-soft);
+    border-radius: 8px;
+  }
+  .nf-ai-conversation .nf-chat-send:disabled {
+    background: var(--nf-ui-soft);
+  }
+  .nf-ai-conversation .ai-chat-input {
+    caret-color: var(--nf-ui-accent-text);
+  }
+  .nf-ai-conversation .nf-chat-mode[aria-expanded='true'] {
+    color: var(--nf-ui-accent-text);
+    background: var(--tint);
+  }
+
+  /* Writing, comparison and revision history. */
+  :root .nf-draft-workspace {
+    --draft-surface: var(--nf-ui-canvas);
+    --draft-selected: var(--nf-ui-accent-soft);
+  }
+  .nf-draft-workspace .nf-draft-shell .nf-draft-header {
+    box-shadow: inset 0 -1px var(--nf-ui-line);
+  }
+  .nf-draft-workspace .nf-draft-shell .nf-draft-outline {
+    background: var(--nf-ui-surface);
+  }
+  .nf-draft-workspace .nf-draft-progress {
+    color: var(--nf-ui-accent-text);
+    font-weight: 550;
+  }
+  .nf-draft-workspace .nf-draft-chapter[aria-current='page'] {
+    background: var(--nf-ui-accent-soft);
+    color: var(--nf-ui-accent-text);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
+  .nf-draft-workspace .nf-draft-chapter[aria-current='page'] .nf-draft-chapter-title {
+    font-weight: 600;
+    color: var(--nf-ui-accent-text);
+  }
+  .nf-draft-workspace .nf-draft-directory-row + .nf-draft-directory-row {
+    border-top: 1px solid var(--hairline);
+  }
+  .nf-draft-workspace .nf-draft-footer {
+    box-shadow: inset 0 1px var(--hairline);
+  }
+  .nf-draft-workspace .nf-draft-section-bar {
+    color: var(--subtle-ink);
+  }
+  .nf-draft-workspace .nf-draft-reading .draft-note-content .rendered-code-block {
+    outline: none;
+  }
+  :root .edit-preview-workspace {
+    --edit-text: var(--nf-ui-text);
+    --edit-muted: var(--nf-ui-muted);
+    --edit-line: var(--nf-ui-line);
+    --edit-soft: var(--nf-ui-soft);
+  }
+  .edit-preview-workspace .nf-edit-view-switch,
+  .nf-settings-system .nf-segment {
+    background: var(--nf-ui-soft);
+    box-shadow: inset 0 0 0 1px var(--hairline);
+  }
+  .edit-preview-workspace .nf-edit-view-switch .nf-edit-button[aria-pressed='true'],
+  .nf-settings-system .nf-segment button[aria-pressed='true'] {
+    color: var(--nf-ui-accent-text);
+    background: var(--nf-ui-canvas);
+    box-shadow:
+      0 1px 2px var(--hairline),
+      0 0 0 1px var(--hairline);
+    font-weight: 560;
+  }
+  .edit-preview-workspace .nf-edit-revision[aria-current='true'] {
+    background: var(--tint);
+    color: var(--nf-ui-accent-text);
+  }
+  .edit-preview-workspace .nf-edit-pane-revised .nf-edit-pane-label {
+    color: var(--nf-ui-accent-text);
+    font-weight: 600;
+  }
+  .edit-preview-workspace .nf-edit-diff-scroll {
+    border-color: var(--nf-ui-line);
+    border-radius: 12px;
+  }
+  .edit-preview-workspace .nf-edit-diff-row {
+    line-height: 1.7;
+  }
+  .edit-preview-workspace .nf-edit-footer {
+    box-shadow: 0 -8px 24px -14px var(--hairline);
+  }
+
+  /* Account, settings, memory, imports and trash. */
+  :root .nf-settings-system[data-theme] .nf-settings-dialog {
+    --nf-settings-paper: var(--nf-ui-canvas);
+    --nf-settings-sidebar: var(--nf-ui-surface);
+    --nf-settings-control: var(--nf-ui-soft);
+    --nf-settings-current: var(--nf-ui-canvas);
+    --nf-settings-line: var(--nf-ui-line);
+    --nf-settings-accent: var(--nf-ui-accent);
+  }
+  @media (min-width: 900px) {
+    .nf-settings-system .nf-dialog.nf-settings-dialog {
+      width: min(900px, 100%);
+      height: min(564px, 85dvh);
+    }
+    .nf-settings-system .nf-settings-dialog .nf-settings-page {
+      margin-inline: 0;
+      max-width: none;
+    }
+    .nf-settings-system .nf-settings-dialog .nf-email-settings {
+      max-width: none;
+    }
+  }
+  .nf-settings-system .nf-settings-sidebar button[aria-current='page'] {
+    background: var(--nf-ui-canvas);
+    box-shadow:
+      0 0 0 1px var(--hairline),
+      0 2px 5px -1px var(--hairline);
+    color: var(--nf-ui-accent-text);
+  }
+  .nf-settings-system .nf-settings-sidebar button[aria-current='page'] svg {
+    color: inherit;
+  }
+  .nf-settings-system .nf-content-heading h2 {
+    letter-spacing: 0.015em;
+    font-weight: 620;
+  }
+  .nf-settings-system .nf-settings-dialog .nf-icon-button:focus-visible {
+    outline: 2px solid var(--nf-ui-focus) !important;
+    outline-offset: 0;
+  }
+  .nf-settings-system .nf-email-address small {
+    color: var(--nf-ui-muted);
+    font-size: 12px;
+  }
+  .nf-settings-system .nf-email-action,
+  .nf-settings-system .nf-settings-trash-entry .nf-row-end {
+    color: var(--nf-ui-accent-text);
+  }
+  .nf-settings-system .nf-settings-page .nf-button:not(.nf-danger, .nf-primary) {
+    border: 1px solid var(--nf-ui-line);
+    background: var(--nf-ui-canvas);
+    color: var(--body-ink);
+    box-shadow: 0 1px 2px var(--hairline);
+  }
+  .nf-settings-system .nf-settings-page .nf-button:enabled:not(.nf-danger, .nf-primary):hover {
+    background: var(--tint);
+    color: var(--nf-ui-accent-text);
+  }
+  .nf-settings-system .nf-switch[aria-checked='true'] {
+    background: var(--nf-ui-accent);
+    box-shadow: inset 0 1px 3px #11395427;
+  }
+  .nf-settings-system .nf-switch span {
+    box-shadow: 0 1px 3px #142d403d;
+  }
+  .nf-settings-system .nf-memory-reader {
+    background: var(--nf-ui-canvas);
+    box-shadow: var(--nf-ui-shadow-dialog);
+  }
+  .nf-settings-system .nf-memory-reader article h3 {
+    color: var(--nf-ui-accent-text);
+    font-weight: 600;
+  }
+  .nf-settings-system .nf-memory-reader article p {
+    color: var(--body-ink);
+    line-height: 1.85;
+  }
+  .nf-settings-system .nf-paragraph:hover {
+    background: var(--tint);
+  }
+  .nf-settings-system .nf-trash-record .nf-record-meta {
+    font-variant-numeric: tabular-nums;
+  }
+  .nf-settings-system .nf-trash-record > svg {
+    color: var(--nf-ui-accent-text);
+  }
+  @media (max-width: 767px) {
+    .app-frame > .library-launcher {
+      width: 44px;
+      height: 44px;
+      top: 10px;
+      left: 8px;
+    }
+    .app-frame .library-drawer-surface {
+      box-shadow: var(--nf-ui-shadow-dialog);
+    }
+    .app-frame .library-drawer-veil {
+      background: rgb(var(--shade) / 0.16);
+      backdrop-filter: blur(2px);
+    }
+    .app-frame .mobile-note-outline-dialog {
+      background: var(--nf-ui-canvas);
+      border-radius: 16px 0 0 0;
+    }
+    .app-frame .nf-ai-conversation .nf-chat-composer {
+      border-radius: 16px;
+    }
+    .nf-draft-workspace .nf-draft-outline {
+      box-shadow: inset 0 -1px var(--nf-ui-line);
+    }
+  }
+}
+
+@media not (forced-colors: active) {
+  :root .code-language-floating-popover {
+    background: var(--nf-ui-canvas);
+    border-color: var(--nf-ui-line);
+    color: var(--nf-ui-text);
+    box-shadow: var(--nf-ui-shadow-menu);
+  }
+  :root .code-language-floating-options [aria-selected='true'] {
+    color: var(--nf-ui-accent-text);
+    background: var(--nf-ui-accent-soft);
+  }
+  :root .code-language-floating-search-wrap {
+    background: var(--nf-ui-surface);
+  }
+  .theme-dark #cloth-character-login .cl-scene {
+    --cl-shadow: #03080e;
+  }
+}
