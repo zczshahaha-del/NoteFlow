@@ -1460,6 +1460,8 @@ UI-06 / UI-17 仍部分解决，UI-20 仍未解决；本稿审美评审明确未
 
 #### 2026-12-17 普通聊天首字等待（统一关闭深度思考，本机已验证，待上线）
 
+计划发布 `v1.0.3`。仅在 `v1.0.2` 上叠加 [#61](https://github.com/zczshahaha-del/NoteFlow/pull/61) 的分段模板和 [#62](https://github.com/zczshahaha-del/NoteFlow/pull/62) 的统一关闭策略，保留兼容旧计划的字段。同步验证脚本、测试与发布记录。正式入口验收后更新结果。
+
 - UI-35 的线上长文题在第 0.13 秒收到心跳，第 30.32 秒收到正文。心跳只维持连接。该次没有分段计时，不能把这 30 秒都归因于模型或网关。
 - 用 `v1.0.2`（`f95eefb`）在本机直连同一款 `deepseek-flash`，关闭应用缓存，使用合成问题。一次长文对照中，意图规划用时 0.92 秒，随后模型在 0.35 秒后就开始传输思考片段，但直到回答请求发出 10.89 秒后才有正文。只将回答阶段改成直接生成，规划加首字合计 1.45 秒。短问题也有默认设置更快的样本。
 - [#60](https://github.com/zczshahaha-del/NoteFlow/issues/60) 在原规划调用的结构化输出里增加可选标记 `direct_answer`。仅当首次规划明确选中、普通聊天置信度达到 0.9、无笔记及记忆依赖且实际仍走普通对话时，才对 Flash 回答关闭额外思考。复杂分析、推导和排障要求保留推理。旧计划、缺失或错误标记、澄清续接、修复计划、检索和其他模型沿用原思考策略。没有新增模型请求。保留心跳、输出上限和停止逻辑，缓存按请求体区分。涉及 `turn_planner.py`、`langgraph_readonly.py`、聊天提供者和 `ai.py`。
@@ -2520,8 +2522,10 @@ Chrome 用触屏视口 320×568、390×844、430×932 打开当前构建，使�
 
 两次通过 SIGTERM 停止 Uvicorn 后，macOS Python 3.12 提示退出时有 1 个信号量待回收。跟踪登记栈定位到 bm25s 分词调用 tqdm，即使不显示进度也创建了多进程锁。`91b2ab8` 为服务默认启用库内置的无进度实现。修复前空载无警告，构建 BM25 后可复现。修复后空载、构建后及 31 篇合成笔记负载三次退出均正常，未屏蔽警告。
 
-### DEV-45 GitHub 回归在启动测试数据库前被 Docker Hub 限流（2026-12-17，部分解决）
+### DEV-45 GitHub 回归在启动测试数据库前被 Docker Hub 限流（2026-12-17，已恢复回归）
 
 [PR #62](https://github.com/zczshahaha-del/NoteFlow/pull/62) 的 [分支检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49899650883) 和 [合并检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49899719501) 首轮和首次重跑均在初始化容器时失败。Docker Hub 对 `pgvector/pgvector:pg16` 返回 `toomanyrequests`，提示用户名或 IP 登录失败次数过多。未进入应用测试，具体触发方未知。对应配置见 `.github/workflows/core-regression.yml`。在新运行器上再次遇到镜像仓库认证失败，未修改凭据。
 
 改用 GitHub 的 Ubuntu 24.04 运行器提供的 PostgreSQL 16 和系统软件包 postgresql-16-pgvector。每个任务在临时目录初始化独立实例，只监听本机，结束时停止。保留原浏览器、数据库并发、恢复与接口基线检查，正式环境和本地 Compose 保持不变。实际扩展安装和完整回归以 [PR #62 的检查结果](https://github.com/zczshahaha-del/NoteFlow/pull/62/checks) 为准，Docker Hub 自身的访问问题不在本次处理范围内。
+
+2026-12-17 完成验证。应用临时数据库调整后，提交 `94f0a7f` 的[分支检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49901205824)与[合并检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49901221274)均通过，耗时 2 分 42 秒、3 分 30 秒。两次均成功安装向量扩展、启动临时实例并执行原有回归。
