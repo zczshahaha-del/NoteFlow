@@ -62,6 +62,7 @@ class ChatRequest:
     maxTokens: int = 0
     temperature: float | None = None
     strictNoteAnswer: bool = False
+    directAnswer: bool = False
 
 
 def _trim_document(content: str) -> str:
@@ -99,7 +100,7 @@ def _build_chat_messages(payload: ChatRequest) -> list[dict]:
     if memory_text:
         context_text = render_prompt("chat/memory-context", memory=memory_text, document=context_text)
 
-    strict_note_instruction = render_prompt("chat/strict-notes") + " " if payload.strictNoteAnswer else ""
+    strict_note_instruction = "\n\n" + render_prompt("chat/strict-notes") if payload.strictNoteAnswer else ""
 
     messages = [
         {
@@ -218,6 +219,7 @@ async def stream_chat(payload: ChatRequest) -> AsyncIterator[dict]:
         stream=True,
         max_tokens=max_tokens,
         temperature=temperature,
+        thinking="disabled" if payload.directAnswer and cfg.DEEPSEEK_MODEL == "deepseek-flash" else None,
     )
     cache_key = ai_cache_key("stream-chat", body)
     cached = await get_cached_ai_text(cache_key)

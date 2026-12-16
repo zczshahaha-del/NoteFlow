@@ -20,6 +20,7 @@ class ChatProviderRequest:
     max_tokens: int = 0
     temperature: float | None = None
     strict_note_answer: bool = False
+    direct_answer: bool = False
 
 
 @dataclass(frozen=True)

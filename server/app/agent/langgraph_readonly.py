@@ -132,6 +132,12 @@ async def _default_answer_stream(state: ReadonlyAgentState) -> AsyncIterator[dic
         memory_context=state.get("memory_context", ""),
         history=history,
         strict_note_answer=bool(state.get("requires_sources")),
+        # An attached selection or a whole-note request can override the planned route.
+        direct_answer=(
+            state.get("mode") == "chat"
+            and state.get("route") == "general_chat"
+            and (state.get("turn_plan") or {}).get("direct_answer") is True
+        ),
     )
     async with aclosing(provider.stream(request)) as chunks:
         async for chunk in chunks:

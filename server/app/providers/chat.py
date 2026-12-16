@@ -25,6 +25,7 @@ class DeepSeekChatModelProvider:
             maxTokens=request.max_tokens,
             temperature=request.temperature,
             strictNoteAnswer=request.strict_note_answer,
+            directAnswer=request.direct_answer,
         )
         async with aclosing(stream_chat(payload)) as chunks:
             async for chunk in chunks:

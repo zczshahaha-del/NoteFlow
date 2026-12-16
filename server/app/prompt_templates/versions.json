@@ -1,5 +1,5 @@
 {
-  "chat/answer": "v2",
+  "chat/answer": "v3",
   "chat/document": "v1",
   "chat/memory-context": "v1",
   "chat/no-document": "v1",
