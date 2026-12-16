@@ -101,6 +101,14 @@ class PlannerOutput(BaseModel):
     context_sources: list[ContextSource] = Field(default_factory=list)
     confidence: float = Field(ge=0.0, le=1.0)
     reason: str = Field(default="", max_length=400)
+    direct_answer: bool = Field(
+        default=False,
+        description=(
+            "仅普通闲聊、常识科普、简单翻译或常规文字创作可直接回答时设为 true，篇幅长不等于需要推理。"
+            "涉及多步推导、数学逻辑、代码、故障排查、方案权衡、高风险问题、用户要求深入思考、"
+            "笔记或个人记忆时设为 false，不确定时为 false。"
+        ),
+    )
 
 
 class TurnPlan(BaseModel):
@@ -117,6 +125,8 @@ class TurnPlan(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     reason: str = Field(default="", max_length=400)
     source: Literal["llm", "ui_mode", "resume", "repaired"] = "llm"
+    # Keep existing checkpoint shapes for tools, clarification and normal thinking.
+    direct_answer: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 
 
 def _clean(value: object, limit: int = 500) -> str:
@@ -214,6 +224,8 @@ def _normalize_planner_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
     normalized = dict(payload)
+    # This optional hint must never trigger a repair or turn a string into an opt-in.
+    normalized["direct_answer"] = payload.get("direct_answer") is True
     raw_intent = str(normalized.get("primary_intent") or "").strip().lower()
     normalized["primary_intent"] = intent_aliases.get(raw_intent, raw_intent)
 
@@ -299,6 +311,16 @@ def plan_from_llm_payload(
         confidence=output.confidence,
         reason=output.reason,
         source=source,
+        direct_answer=(
+            output.direct_answer
+            and source == "llm"
+            and mode == ChatMode.CHAT
+            and output.primary_intent == PrimaryIntent.GENERAL_CHAT
+            and output.confidence >= 0.9
+            and not output.context_sources
+            and not output.intent_parameters.requires_personal_data
+            and output.intent_parameters.memory_action == "none"
+        ),
     )
 
 
