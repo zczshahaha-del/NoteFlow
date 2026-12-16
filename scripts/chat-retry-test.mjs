@@ -70,6 +70,19 @@ try {
   assert.equal(last().text, '重新生成的回答');assert.equal(last().streamState,'completed');assert.equal(last().errorText,undefined);
   const beforeCompleted = requests.length;store.getState().retryChatReply(id);assert.equal(requests.length,beforeCompleted);
 
+  seed();
+  const ping = ': keep-alive\n\n';
+  replies.push(() => new Response(ping + encode([delta('首段')]) + ping + encode([delta('尾段'), done, '[DONE]'])));
+  await store.getState().sendMessage('等待回答');
+  assert.equal(last().text, '首段尾段');
+  assert.equal(last().streamState, 'completed');
+  seed();
+  replies.push(() => new Response(ping + ping));
+  await store.getState().sendMessage('仅收到心跳');
+  assert.equal(last().text, '');
+  assert.equal(last().streamState, 'failed');
+  assert(last().replyRequest);
+
   seed();replies.push(() => new Response('服务暂时不可用',{status:503}));
   await store.getState().sendMessage('首字前失败');assert.equal(last().text,'');assert.equal(last().streamState,'failed');assert(last().replyRequest);
   replies.push(() => new Response('仍不可用',{status:503}));store.getState().retryChatReply(last().id);await until(()=>!store.getState().chatLoading);assert.equal(last().streamState,'failed');
@@ -103,5 +116,5 @@ try {
   store.setState({pendingCheckpoint:null});
   replies.push(()=>stream([session('general_chat'),{type:'tool_action',toolName:'note_draft_tool',action:'open_draft_workspace',payload:{seed:'不得执行'}}]));
   store.getState().retryChatReply(last().id);await until(()=>!store.getState().chatLoading);assert.equal(store.getState().activeDraftContext,null);assert.equal(last().retryBlocked,true);assert.equal(last().text,'部分内容');
-  console.log(JSON.stringify({ok:true,actualStoreAndSSE:true,syntheticOnly:true,checks:['detached note history','partial EOF','original snapshot','duplicate click','successful replacement','503 and retry failure','agent error','manual stop','stop during planning','writing task guard','checkpoint guard','unexpected tool guard']}));
+  console.log(JSON.stringify({ok:true,actualStoreAndSSE:true,syntheticOnly:true,checks:['ignore SSE comments','heartbeat alone is not completion','detached note history','partial EOF','original snapshot','duplicate click','successful replacement','503 and retry failure','agent error','manual stop','stop during planning','writing task guard','checkpoint guard','unexpected tool guard']}));
 } finally { await vite.close();dom.window.close(); }

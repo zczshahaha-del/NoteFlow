@@ -5,7 +5,7 @@ from typing import AsyncGenerator, Optional
 import anyio
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from starlette.types import Receive, Scope, Send
+from starlette.types import Message, Receive, Scope, Send
 from app.config import cfg
 from app.deps import CurrentUser, get_current_user, redis_rate_limit
 from app.services.runtime_errors import public_error_message
@@ -19,13 +19,14 @@ from app.services.agent_turn import chat, _prepare_chat_payload, _terminal_turn_
 router = APIRouter(prefix="/agent", tags=["agent"])
 logger = logging.getLogger(__name__)
 _active_chat_streams: dict[tuple[str, str], anyio.CancelScope] = {}
+_HEARTBEAT_SECONDS = 5.0
 
 
 class _ChatStreamResponse(StreamingResponse):
     def __init__(self, body: AsyncGenerator[str, None], *, user_id: str, run_id: str):
         super().__init__(
             body, media_type="text/event-stream; charset=utf-8",
-            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
+            headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
         )
         self.run_key = (user_id, run_id)
 
@@ -35,13 +36,43 @@ class _ChatStreamResponse(StreamingResponse):
             # Watch disconnects even while no model tokens are ready to send.
             async with anyio.create_task_group() as tasks:
                 _active_chat_streams[self.run_key] = tasks.cancel_scope
+                writer = anyio.Lock()
+                next_ping = 0.0
+
+                async def ping():
+                    # SSE comments are invisible to clients and don't enter chat history.
+                    await send({"type": "http.response.body", "body": b": keep-alive\n\n", "more_body": True})
+
+                async def keep_alive():
+                    nonlocal next_ping
+                    try:
+                        while True:
+                            await anyio.sleep_until(next_ping)
+                            async with writer:
+                                if completed:
+                                    return
+                                if anyio.current_time() >= next_ping:
+                                    await ping()
+                                    next_ping = anyio.current_time() + _HEARTBEAT_SECONDS
+                    except OSError:
+                        tasks.cancel_scope.cancel()
+
+                async def send_frame(message: Message):
+                    nonlocal completed, next_ping
+                    async with writer:
+                        await send(message)
+                        if message["type"] == "http.response.start":
+                            # Flush the headers before planning can block the first token.
+                            await ping()
+                            tasks.start_soon(keep_alive)
+                        elif not message.get("more_body", False):
+                            completed = True
+                        next_ping = anyio.current_time() + _HEARTBEAT_SECONDS
 
                 async def stream():
-                    nonlocal completed
                     try:
                         async with aclosing(self.body_iterator):
-                            await self.stream_response(send)
-                        completed = True
+                            await self.stream_response(send_frame)
                     except OSError:
                         pass  # The client can disconnect during a send.
                     finally:
