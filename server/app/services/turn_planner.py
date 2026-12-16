@@ -117,6 +117,8 @@ class TurnPlan(BaseModel):
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     reason: str = Field(default="", max_length=400)
     source: Literal["llm", "ui_mode", "resume", "repaired"] = "llm"
+    # Accept old checkpoints without sending the retired hint back to the planner.
+    direct_answer: bool = Field(default=False, exclude=True)
 
 
 def _clean(value: object, limit: int = 500) -> str:
@@ -214,6 +216,7 @@ def _normalize_planner_payload(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
     normalized = dict(payload)
+    normalized.pop("direct_answer", None)
     raw_intent = str(normalized.get("primary_intent") or "").strip().lower()
     normalized["primary_intent"] = intent_aliases.get(raw_intent, raw_intent)
 

@@ -99,7 +99,7 @@ def _build_chat_messages(payload: ChatRequest) -> list[dict]:
     if memory_text:
         context_text = render_prompt("chat/memory-context", memory=memory_text, document=context_text)
 
-    strict_note_instruction = render_prompt("chat/strict-notes") + " " if payload.strictNoteAnswer else ""
+    strict_note_instruction = "\n\n" + render_prompt("chat/strict-notes") if payload.strictNoteAnswer else ""
 
     messages = [
         {
@@ -142,19 +142,17 @@ def _completion_body(
     stream: bool,
     max_tokens: int,
     temperature: float,
-    thinking: str | None = None,
     response_format: dict | None = None,
 ) -> dict:
     body: dict = {
         "model": cfg.DEEPSEEK_MODEL,
         "messages": messages,
         "stream": stream,
+        "thinking": {"type": "disabled"},
         "temperature": temperature,
     }
     if max_tokens > 0:
         body["max_tokens"] = max_tokens
-    if thinking in {"enabled", "disabled"}:
-        body["thinking"] = {"type": thinking}
     if response_format:
         body["response_format"] = response_format
     return body
@@ -266,7 +264,6 @@ async def complete_chat(
     *,
     max_tokens: int = 1200,
     temperature: float = 0.0,
-    thinking: str | None = None,
     response_format: dict | None = None,
 ) -> str:
     if not messages:
@@ -278,7 +275,6 @@ async def complete_chat(
         stream=False,
         max_tokens=normalized_max_tokens,
         temperature=_clamp_temperature(temperature),
-        thinking=thinking,
         response_format=response_format,
     )
     cache_key = ai_cache_key("complete-chat", body)
@@ -336,7 +332,6 @@ async def stream_note_generate(req: NoteGenerateRequest) -> AsyncIterator[dict]:
         stream=True,
         max_tokens=max_tokens,
         temperature=temperature,
-        thinking="disabled",
     )
     cache_key = ai_cache_key("stream-note", body)
     cached = await get_cached_ai_text(cache_key)
