@@ -2520,6 +2520,8 @@ Chrome 用触屏视口 320×568、390×844、430×932 打开当前构建，使�
 
 两次通过 SIGTERM 停止 Uvicorn 后，macOS Python 3.12 提示退出时有 1 个信号量待回收。跟踪登记栈定位到 bm25s 分词调用 tqdm，即使不显示进度也创建了多进程锁。`91b2ab8` 为服务默认启用库内置的无进度实现。修复前空载无警告，构建 BM25 后可复现。修复后空载、构建后及 31 篇合成笔记负载三次退出均正常，未屏蔽警告。
 
-### DEV-45 GitHub 回归在启动测试数据库前被 Docker Hub 限流（2026-12-17，未解决）
+### DEV-45 GitHub 回归在启动测试数据库前被 Docker Hub 限流（2026-12-17，部分解决）
 
-[PR #62](https://github.com/zczshahaha-del/NoteFlow/pull/62) 的 [分支检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49899650883) 和 [合并检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49899719501) 首轮和首次重跑均在初始化容器时失败。Docker Hub 对 `pgvector/pgvector:pg16` 返回 `toomanyrequests`，提示用户名或 IP 登录失败次数过多。未进入应用测试，具体触发方未知。对应配置见 `.github/workflows/core-regression.yml`。保留所有检查，等待限流缓解后在新运行器复测。不能按应用测试通过处理，也没有消除外部限流的风险。
+[PR #62](https://github.com/zczshahaha-del/NoteFlow/pull/62) 的 [分支检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49899650883) 和 [合并检查](https://github.com/zczshahaha-del/NoteFlow/actions/runs/49899719501) 首轮和首次重跑均在初始化容器时失败。Docker Hub 对 `pgvector/pgvector:pg16` 返回 `toomanyrequests`，提示用户名或 IP 登录失败次数过多。未进入应用测试，具体触发方未知。对应配置见 `.github/workflows/core-regression.yml`。在新运行器上再次遇到镜像仓库认证失败，未修改凭据。
+
+改用 GitHub 的 Ubuntu 24.04 运行器提供的 PostgreSQL 16 和系统软件包 postgresql-16-pgvector。每个任务在临时目录初始化独立实例，只监听本机，结束时停止。保留原浏览器、数据库并发、恢复与接口基线检查，正式环境和本地 Compose 保持不变。实际扩展安装和完整回归以 [PR #62 的检查结果](https://github.com/zczshahaha-del/NoteFlow/pull/62/checks) 为准，Docker Hub 自身的访问问题不在本次处理范围内。

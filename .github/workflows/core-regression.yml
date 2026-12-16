@@ -11,29 +11,24 @@ jobs:
   core:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_DB: noteflow_test
-          POSTGRES_USER: noteflow
-          POSTGRES_PASSWORD: noteflow_test_password
-        options: >-
-          --health-cmd "pg_isready -U noteflow -d noteflow_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 12
-        ports:
-          - 5432:5432
     env:
       DB_HOST: 127.0.0.1
-      DB_PORT: 5432
+      DB_PORT: 55432
       DB_USER: noteflow
       DB_PASSWORD: noteflow_test_password
       DB_NAME: noteflow_test
       NOTEFLOW_RUN_DB_TESTS: 0
       NOTEFLOW_BROWSER_EXECUTABLE: /usr/bin/google-chrome
     steps:
+      - name: Start an isolated PostgreSQL 16 database with pgvector
+        run: |
+          sudo apt-get -qq -o Acquire::Retries=3 update
+          sudo apt-get -y --no-install-recommends install postgresql-16-pgvector
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export PGDATA="$RUNNER_TEMP/noteflow-pg"
+          initdb -U "$DB_USER" --auth=scram-sha-256 --pwfile=<(printf '%s\n' "$DB_PASSWORD")
+          pg_ctl -l "$RUNNER_TEMP/postgres.log" -o "-k $RUNNER_TEMP -h $DB_HOST -p $DB_PORT" -w start
+          PGPASSWORD="$DB_PASSWORD" createdb -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" "$DB_NAME"
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -58,7 +53,7 @@ jobs:
           python -m alembic -c server/alembic.ini upgrade head
           export PGPASSWORD="$DB_PASSWORD"
           for name in noteflow_note_concurrency_test noteflow_attachment_recovery_test; do
-            createdb -h "$DB_HOST" -U "$DB_USER" "$name"
+            createdb -h "$DB_HOST" -p "$DB_PORT" -U "$DB_USER" "$name"
           done
           export NOTEFLOW_NOTE_CONCURRENCY_DB_URL="postgresql+asyncpg://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/noteflow_note_concurrency_test"
           export NOTEFLOW_ATTACHMENT_TEST_DB_URL="postgresql+asyncpg://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/noteflow_attachment_recovery_test"
@@ -66,3 +61,9 @@ jobs:
             server.tests.test_note_index_revision server.tests.test_architecture_db server.tests.test_bm25_cache \
             server.tests.test_database_integration.DatabaseIntegrationTest.test_background_index_releases_connection_and_fences_stale_results
           python scripts/export_current_baseline.py --openapi-only --check
+      - name: Stop the test database
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/noteflow-pg/postmaster.pid"; then
+            /usr/lib/postgresql/16/bin/pg_ctl -D "$RUNNER_TEMP/noteflow-pg" -m fast -w stop
+          fi
