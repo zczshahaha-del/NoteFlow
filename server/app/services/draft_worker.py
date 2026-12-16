@@ -163,7 +163,7 @@ async def _complete_with_retry(messages: list[dict], *, max_tokens: int, tempera
         try:
             async with draft_stage(link, action, **details, attempt=attempt + 1, model=cfg.DEEPSEEK_MODEL) as trace:
                 content = await complete_chat(
-                    messages, max_tokens=max_tokens, temperature=temperature, thinking="disabled",
+                    messages, max_tokens=max_tokens, temperature=temperature,
                 )
                 trace["outputChars"] = len(content or "")
                 if not (content or "").strip():

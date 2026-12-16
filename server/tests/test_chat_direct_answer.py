@@ -7,11 +7,10 @@ from app.agent.langgraph_readonly import (
     ReadonlyGraphDependencies, invoke_readonly_graph, new_readonly_state,
 )
 from app.config import cfg
-from app.services.ai_cache import ai_cache_key
 from app.services.turn_planner import TurnPlan, plan_from_llm_payload, plan_turn_smart
 
 
-class DirectAnswerTest(unittest.IsolatedAsyncioTestCase):
+class ChatAnswerPolicyTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.bodies = []
         self.enterContext(patch.object(cfg, "DEEPSEEK_API_KEY", "offline"))
@@ -40,32 +39,22 @@ class DirectAnswerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.bodies), before + 1)
         return self.bodies[-1]
 
-    async def test_one_planning_call_then_direct_answer_without_cache_collision(self):
+    async def test_one_planning_call_and_one_answer_without_complexity_hint(self):
         completion = AsyncMock(return_value=json.dumps(self.output))
         with patch("app.services.turn_planner.complete_chat", completion):
             plan = await plan_turn_smart(question="简单解释降雨", mode="chat")
         completion.assert_awaited_once()
-        self.assertNotIn("thinking", completion.await_args.kwargs)
-        self.assertIn("direct_answer", completion.await_args.args[0][0]["content"])
+        self.assertNotIn("direct_answer", completion.await_args.args[0][0]["content"])
         direct = await self.answer(plan)
         self.assertEqual(direct["thinking"], {"type": "disabled"})
         self.assertIn("分段数量", direct["messages"][0]["content"])
-        regular = await self.answer(plan.model_copy(update={"direct_answer": False}))
-        self.assertNotIn("thinking", regular)
-        self.assertEqual({**regular, "thinking": direct["thinking"]}, direct)
-        self.assertNotEqual(ai_cache_key("stream-chat", regular), ai_cache_key("stream-chat", direct))
 
-    async def test_missing_malformed_and_uncertain_plans_keep_provider_default(self):
-        self.assertNotIn("thinking", await self.answer(TurnPlan.model_validate({"confidence": 0.97})))
-        for change in ({"direct_answer": "true"}, {"direct_answer": 1}, {"direct_answer": None},
-                       {"confidence": 0.65}, {"context_sources": ["user_memory"]},
-                       {"intent_parameters": {"requires_personal_data": True}}):
-            with self.subTest(change=change):
-                plan = plan_from_llm_payload({**self.output, **change}, mode="chat")
-                self.assertNotIn("thinking", await self.answer(plan))
-        for source in ("repaired", "resume"):
-            plan = plan_from_llm_payload(self.output, mode="chat", source=source)
-            self.assertNotIn("thinking", await self.answer(plan))
+    async def test_legacy_hint_is_ignored_for_both_values_and_never_reserialized(self):
+        for hint in (False, True):
+            with self.subTest(hint=hint):
+                saved = TurnPlan.model_validate({**self.output, "direct_answer": hint})
+                self.assertNotIn("direct_answer", saved.model_dump(mode="json"))
+                self.assertEqual((await self.answer(saved))["thinking"], {"type": "disabled"})
 
     def test_tools_and_clarifications_keep_original_checkpoint_shape(self):
         for intent in ("note_create", "note_edit", "draft_revise", "memory", "unknown"):
@@ -73,19 +62,19 @@ class DirectAnswerTest(unittest.IsolatedAsyncioTestCase):
                 plan = plan_from_llm_payload({**self.output, "primary_intent": intent}, mode="chat")
                 self.assertNotIn("direct_answer", plan.model_dump(mode="json"))
 
-    async def test_bound_notes_search_and_other_models_keep_provider_default(self):
+    async def test_notes_search_and_other_models_also_disable_thinking(self):
         plan = plan_from_llm_payload(self.output, mode="chat")
-        self.assertNotIn("thinking", await self.answer(plan, mode="ask_notes"))
+        self.assertEqual((await self.answer(plan, mode="ask_notes"))["thinking"], {"type": "disabled"})
         selection = {"currentNoteId": "n", "contextScope": "selection", "selectedText": "摘录"}
-        self.assertNotIn("thinking", await self.answer(plan, page=selection))
+        self.assertEqual((await self.answer(plan, page=selection))["thinking"], {"type": "disabled"})
         search = await plan_turn_smart(question="检索我的笔记", mode="ask_notes")
         strict = await self.answer(search, mode="ask_notes")
-        self.assertNotIn("thinking", strict)
+        self.assertEqual(strict["thinking"], {"type": "disabled"})
         self.assertIn("Answer only from the provided", strict["messages"][0]["content"])
         with_note = plan_from_llm_payload({**self.output, "context_sources": ["current_note"]}, mode="chat")
-        self.assertNotIn("thinking", await self.answer(with_note, page={"currentNoteId": "n"}))
+        self.assertEqual((await self.answer(with_note, page={"currentNoteId": "n"}))["thinking"], {"type": "disabled"})
         with patch.object(cfg, "DEEPSEEK_MODEL", "deepseek-v4-pro"):
-            self.assertNotIn("thinking", await self.answer(plan))
+            self.assertEqual((await self.answer(plan))["thinking"], {"type": "disabled"})
 
 
 if __name__ == "__main__":

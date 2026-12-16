@@ -19,6 +19,7 @@ def main():
         "HINDSIGHT_API_LLM_API_KEY": cfg.DEEPSEEK_API_KEY,
         "HINDSIGHT_API_LLM_BASE_URL": cfg.DEEPSEEK_BASE_URL.rstrip("/") + ("" if cfg.DEEPSEEK_BASE_URL.endswith("/v1") else "/v1"),
         "HINDSIGHT_API_LLM_MODEL": cfg.DEEPSEEK_MODEL,
+        "HINDSIGHT_API_LLM_EXTRA_BODY": '{"thinking":{"type":"disabled"}}',
         "HINDSIGHT_API_EMBEDDINGS_PROVIDER": "openai",
         "HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY": cfg.EMBEDDING_API_KEY,
         "HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL": cfg.EMBEDDING_BASE_URL,
