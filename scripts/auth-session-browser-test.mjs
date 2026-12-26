@@ -11,6 +11,8 @@ const cookieName = "noteflow_session";
 const user = { id: "preview-auth-test", email: "preview@example.com", displayName: "会话测试", emailVerified: true };
 let scenario = "renew";
 let renewed = 0;
+let signedOut = false;
+const revoked = [];
 const received = [];
 
 const backend = createServer((request, response) => {
@@ -29,7 +31,19 @@ const backend = createServer((request, response) => {
   };
   const reject = () => reply({ detail: "session expired or invalid" }, 401);
 
-  if (path === "/api/auth/login") return reply({ user }, 200, "fresh");
+  if (path === "/api/auth/login") return reply({ user, sessionId: "test-session" }, 200, "fresh");
+  if (path === "/api/auth/logout") {
+    if (scenario === "offline") return reply({ detail: "synthetic outage" }, 503);
+    let body = "";
+    request.on("data", chunk => { body += chunk; });
+    request.on("end", () => {
+      revoked.push(JSON.parse(body).sessionId);
+      signedOut = true;
+      reply({ok:true});
+    });
+    return;
+  }
+  if (signedOut) return reject();
   if (path === "/api/auth/refresh") {
     if (!signedIn) return reject();
     if (scenario === "unavailable") return reply({ detail: "gateway outage" }, 503);
@@ -37,7 +51,7 @@ const backend = createServer((request, response) => {
     return reply({ user }, 200, "renewed");
   }
   if (!signedIn) return reject();
-  if (path === "/api/auth/me") return reply({ user });
+  if (path === "/api/auth/me") return reply({ user, sessionId: "test-session" });
   if (path === "/api/categories") {
     if (scenario === "unavailable" || (scenario === "renew" && token === "fresh")) return reject();
     return reply({ categories: [] });
@@ -113,8 +127,30 @@ try {
   assert.ok(cookies.some(cookie => cookie.path === "/" && cookie.name === cookieName && cookie.value === "stale-root"));
   assert.ok(cookies.some(cookie => cookie.path === base && cookie.name !== cookieName && cookie.httpOnly));
   assert.ok(received.every(cookie => !cookie.includes("stale-")));
+  const other = await context.newPage();
+  await other.goto(url);
+  await other.locator(".workspace-center-layer").waitFor();
+  await page.setViewportSize({width:1420,height:900});
+  scenario = "offline";
+  await page.locator(".nf-account-trigger").click();
+  await page.getByRole("button", {name:"退出登录", exact:true}).click();
+  await page.getByText(/服务器撤销尚未确认/).waitFor();
+  await other.getByRole("button", {name:"使用密码登录",exact:true}).waitFor();
+  assert.equal(await other.locator(".workspace-center-layer").count(),0);
+  await other.close();
+  await page.reload();
+  await page.getByText(/服务器撤销尚未确认/).waitFor();
+  assert.equal(await workbench.count(), 0);
+  assert.deepEqual(revoked, []);
+  scenario = "normal";
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await page.waitForFunction(() => !localStorage.getItem("noteflow:pending-logout"));
+  assert.deepEqual(revoked, ["test-session"]);
+  await page.reload();
+  await loginForm.waitFor();
+  assert.equal(await workbench.count(),0);
   assert.deepEqual(errors, []);
-  console.log("Subpath cookie isolation, successful refresh, temporary outage, rejected session and re-login passed.");
+  console.log("Subpath cookie isolation, successful refresh, temporary outage, rejected session re-login, cross-tab lock and offline logout retry passed.");
 } finally {
   await browser?.close();
   await site?.close();

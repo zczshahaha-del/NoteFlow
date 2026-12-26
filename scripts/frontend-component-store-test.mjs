@@ -1296,12 +1296,25 @@ try {
   assert.match(activeSettings().textContent, /待恢复笔记/);
   await clickAccount(activeSettings().querySelector('button[aria-label="恢复 待恢复笔记"]'));
   assert.equal(restoredId, "trash-test");
+  await clickAccount(settingAction("导入与导出"));
+  let finishDownload;
+  const blockedExport = new Promise(resolve => { finishDownload = resolve; });
+  globalThis.fetch = window.fetch = async url => String(url).endsWith("/api/knowledge-backup") ? blockedExport : accountFetch(url);
+  await clickAccount(settingAction("导出知识库备份"));
   await clickAccount(settingAction("关闭设置"));
   await waitExit();
   await clickAccount(accountTrigger);
   await clickAccount(action(accountPanel(), "退出登录"));
   assert.equal(signOutCalls, 1);
   await act(async () => accountRoot.unmount()); accountContainer.remove();
+  let lateDownload = false;
+  URL.createObjectURL = () => { lateDownload = true; return "blob:test-export"; };
+  dom.window.HTMLAnchorElement.prototype.click = () => {};
+  await act(async () => { finishDownload(await accountFetch("/api/knowledge-backup")); await new Promise(resolve => setTimeout(resolve,0)); });
+  assert.equal(lateDownload, false, "logout cancels pending private downloads");
+  URL.createObjectURL = originalCreateUrl;
+  dom.window.HTMLAnchorElement.prototype.click = originalLinkClick;
+  globalThis.fetch = window.fetch = accountFetch;
 
   const compactAccountContainer = document.createElement("div"); document.body.appendChild(compactAccountContainer);
   const compactAccountRoot = createRoot(compactAccountContainer);

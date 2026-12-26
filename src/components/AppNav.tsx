@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import "./menu-ui.css";
 import MemorySettings from "./MemorySettings";
 import {
@@ -101,18 +101,24 @@ export default function AccountMenu({
   const [importStatus, setImportStatus] = useState("");
   const [exportStatus, setExportStatus] = useState("");
   const [dataBusy, setDataBusy] = useState(false);
-  const dataOwner = useRef(userEmail);
+  const dataOwner = useRef<symbol | null>(null);
   const [archive, setArchive] = useState<Archive | null>(null);
   const [onlyCurrent, setOnlyCurrent] = useState(false);
   const pendingImport = useRef<{backup: ImportSource; requestId:string} | null>(null);
-  dataOwner.current = userEmail;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    // Logging out unmounts this menu. A delayed response must never start
+    // a download or upload the next part on a subsequent session.
+    dataOwner.current = Symbol();
     pendingImport.current = null;
     setArchive(null);
     setOnlyCurrent(false);
     setDataBusy(false);
     setImportStatus("");
     setExportStatus("");
+    return () => {
+      dataOwner.current = null;
+      pendingImport.current = null;
+    };
   }, [userEmail]);
   const accountRef = useRef<HTMLDivElement>(null);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
@@ -202,7 +208,7 @@ export default function AccountMenu({
   }, [userEmail]);
 
   const handleExport = async (format: "zip" | "json") => {
-    const owner=userEmail;
+    const owner = dataOwner.current;
     setDataBusy(true);setExportStatus("正在导出…");
     try {
       await syncKnowledgeBeforeBackup();
@@ -229,7 +235,7 @@ export default function AccountMenu({
   const runImport = async () => {
     if(!pendingImport.current)return;
     const pending=pendingImport.current;
-    const owner=userEmail;
+    const owner = dataOwner.current;
     const result=await importKnowledgeBackup(pending.backup, pending.requestId, () => dataOwner.current === owner && pendingImport.current === pending);
     if(dataOwner.current!==owner||pendingImport.current!==pending)return;
     pendingImport.current=null;
@@ -239,7 +245,7 @@ export default function AccountMenu({
 
   const handleImportKnowledge = async (files: FileList | null) => {
     if(!files?.length||dataBusy)return;
-    const owner=userEmail;
+    const owner = dataOwner.current;
     setDataBusy(true);setImportStatus("正在解析导入文件…");
     try {
       // One archive per transaction keeps retry identity and failures unambiguous.
@@ -258,7 +264,7 @@ export default function AccountMenu({
   };
 
   const retryImport = async () => {
-    const owner=userEmail;
+    const owner = dataOwner.current;
     setDataBusy(true);setImportStatus("正在重试导入…");
     try {await runImport();}
     catch(error){if(dataOwner.current===owner)setImportStatus(error instanceof Error?error.message:"导入失败");}
@@ -500,8 +506,9 @@ export default function AccountMenu({
                     <button type="button" className="nf-button" disabled={dataBusy} onClick={async () => {
                       setDataBusy(true);
                       try {
+                        const owner = dataOwner.current;
                         await clearSyncedNotesForLogout();
-                        if (dataOwner.current === userEmail) await onSignOut();
+                        if (dataOwner.current === owner) await onSignOut();
                       } catch (error) {
                         setExportStatus(error instanceof Error ? error.message : "未完成清除，请检查同步状态。");
                       } finally { setDataBusy(false); }
