@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-
-from sqlalchemy.exc import IntegrityError
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -543,21 +541,11 @@ async def create_note(
             content=payload.content, is_pinned=payload.isPinned, is_favorite=payload.isFavorite,
             index_status="pending", idempotency_key=key, creation_digest=digest,
         )
-        try:
-            async with session.begin_nested():
-                session.add(note)
-                await session.flush()
-        except IntegrityError as error:
-            # An explicit client ID may collide on the PK first. Do not swallow
-            # errors from unrelated constraints, indexes or background writes.
-            name = getattr(error.orig.__cause__, "constraint_name", None)
-            if name != "uq_notes_user_idempotency" and not (name == "notes_pkey" and payload.id):
-                raise
-            if key:
-                winner = await repository.get_by_creation_key(user.id, key)
-                if winner:
-                    return _creation_result(winner, payload, digest)
-            raise HTTPException(409, "笔记标识冲突，请核对已有笔记。") from None
+        winner = await repository.insert_or_replay(user.id, note, explicit_id=bool(payload.id))
+        if winner is None:
+            raise HTTPException(409, "笔记标识冲突，请核对已有笔记。")
+        if winner is not note:
+            return _creation_result(winner, payload, digest)
         await index_note_now(session, note)
         await session.flush()
         await session.refresh(note)

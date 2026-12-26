@@ -136,6 +136,23 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
                 await notes.create_note(payload.model_copy(update=change), self.user)
             self.assertEqual(err.exception.status_code, 409)
 
+    async def test_explicit_id_collision_cannot_replay_another_owners_note(self):
+        peer_id = uuid4().hex
+        other = CurrentUser(id=peer_id, email=peer_id+"@local.test", display_name="other")
+        async with S.begin() as db:
+            db.add(User(id=peer_id, email=other.email, display_name="other"))
+        payload = notes.NotePayload(id=uuid4().hex, content="same", idempotencyKey="create")
+        try:
+            await notes.create_note(payload, self.user)
+            with self.assertRaises(HTTPException) as err:
+                await notes.create_note(payload, other)
+            self.assertEqual(err.exception.status_code, 409)
+            async with S() as db:
+                self.assertIsNone(await db.scalar(select(Note).filter_by(user_id=peer_id)))
+        finally:
+            async with S.begin() as db:
+                await db.execute(delete(User).where(User.id == peer_id))
+
     async def test_deleted_create_replay_is_explicit(self):
         payload = notes.NotePayload(content="text", idempotencyKey="create")
         row = await notes.create_note(payload, self.user)

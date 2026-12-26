@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import and_, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only
 
 from app.services.note_indexing import profile
@@ -21,6 +22,25 @@ class NoteRepository(Repository):
             )
             .limit(1)
         )
+
+    async def insert_or_replay(self, user_id: str, note: Note, *, explicit_id: bool) -> Note | None:
+        """Return the new object, an owned winner, or None for a conflicting ID."""
+        owner = require_user_id(user_id)
+        if note.user_id != owner:
+            raise ValueError("note owner mismatch")
+        key = note.idempotency_key
+        try:
+            async with self.session.begin_nested():
+                self.session.add(note)
+                await self.session.flush()
+            return note
+        except IntegrityError as error:
+            # A caller-supplied ID can hit the primary key before the creation
+            # key. A generated ID collision or unrelated constraint must escape.
+            name = getattr(error.orig.__cause__, "constraint_name", None)
+            if not ((key and name == "uq_notes_user_idempotency") or (explicit_id and name == "notes_pkey")):
+                raise
+            return await self.get_by_creation_key(owner, key) if key else None
 
     async def get_active(self, user_id: str, note_id: str) -> Note | None:
         user_id = require_user_id(user_id)
