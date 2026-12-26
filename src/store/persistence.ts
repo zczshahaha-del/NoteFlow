@@ -72,6 +72,24 @@ function restoreValue(userId: string, noteId: string): unknown {
     ?? loadFromStorage<unknown>(draftPrefix(userId) + noteId, null);
 }
 
+// A first-page edit can predate the first complete tree snapshot. Enumerate
+// journal keys, not the whole catalog, and never adopt another live tab's work.
+export function unboundNoteEdits(userId: string) {
+  const edits = new Map<string, PendingNoteEdit>();
+  const prefixes = [noteJournalScope(), previousNoteJournalScope()]
+    .filter(Boolean).map(scope => scopedDraftPrefix(userId) + scope + ":");
+  try {
+    for (const key of Object.keys(localStorage)) {
+      const prefix = prefixes.find(value => key.startsWith(value));
+      if (!prefix) continue;
+      const id = key.slice(prefix.length);
+      const edit = pendingEdit(restoreValue(userId, id));
+      if (edit) edits.set(id, edit);
+    }
+  } catch {}
+  return edits;
+}
+
 export function listRecoverableNoteEdits(userId: string): RecoverableNoteEdit[] {
   const prefix = scopedDraftPrefix(userId);
   const records: RecoverableNoteEdit[] = [];

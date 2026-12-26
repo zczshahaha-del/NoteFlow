@@ -87,5 +87,21 @@ try {
   await reply(requests.findLast(r => r.url === '/api/knowledge-base' && r.method === 'DELETE'), {});
   assert.equal(store.getState().serverSyncReady, true);
 
-  console.log(JSON.stringify({ ok: true, actualStore: true, syntheticOnly: true, cases: 6 }));
+  // An absent tree can also be followed by a single page after a remote deletion.
+  const { saveLocalNoteContent } = await vite.ssrLoadModule('/src/store/persistence.ts');
+  const base = { updatedAt: null, contentHash: 'edit-base' };
+  saveLocalNoteContent('restart', 'live', '', base);
+  saveLocalNoteContent('restart', 'removed', 'remote deleted', base);
+  saveLocalNoteContent('other', 'clean', 'another account', base);
+  store.getState().hydrate('restart');
+  store.getState().reloadWorkspace();
+  await reply(await request('/api/categories'), { categories: [] });
+  await reply(await request('/api/notes?scope=active&limit=200&includeContent=false'), {
+    notes: [record('live', 'server'), record('clean', 'clean body')],
+  });
+  assert.deepEqual(store.getState().fileContents, {live: '', clean: 'clean body'});
+  assert.equal(store.getState().treeData.find(n => n.id === 'live').contentHash, 'edit-base');
+  assert.equal(store.getState().treeData.length, 2);
+  assert.equal(store.getState().noteSaveStates.live.status, 'offline');
+  console.log(JSON.stringify({ ok: true, actualStore: true, syntheticOnly: true, cases: 7 }));
 } finally { await vite.close(); dom.window.close(); }

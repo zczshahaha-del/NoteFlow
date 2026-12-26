@@ -6,7 +6,7 @@ import { createCategory, deleteCategory, listCategories, updateCategory } from "
 import { createNote, deleteNote, getNote, listIndexJobs, loadCatalog, notePage, NoteVersionConflictError, reindexNote as reindexNoteRequest, restoreNote, restoreNoteVersion as restoreNoteVersionRequest, updateNote } from "../services/notes";
 import { hasRemoteConflict, getOfflineNoteEdit, listOfflineNoteEdits, queueOfflineNoteEdit, removeOfflineNoteEdit, type OfflineNoteEdit } from "../services/offlineQueue";
 import { buildTreeFromRecords, collectFileIds, collectFolderIds, findNode, findParentFolderId, insertNode, moveNodeToParent, noteName, reconcilePersistedNoteRecord, removeNode, renameNode, replaceNoteRecordInTree, titleFromNodeName, togglePinned, updateFileContentInTree, updateFileMetadata, updateNodeIndexStatus } from "./tree";
-import { type PendingNoteEdit, isBundledDemoSnapshot, clearLocalNoteContentIfMatches, clearRecoveredNoteEdit, hasPendingLocalNoteContent, listRecoverableNoteEdits, readRecoverableNoteEdit, rebaseLocalNoteContent, resolveSelectedFileId, saveLocalSnapshot, saveLocalNoteContent } from "./persistence";
+import { type PendingNoteEdit, unboundNoteEdits, isBundledDemoSnapshot, clearLocalNoteContentIfMatches, clearRecoveredNoteEdit, hasPendingLocalNoteContent, listRecoverableNoteEdits, readRecoverableNoteEdit, rebaseLocalNoteContent, resolveSelectedFileId, saveLocalSnapshot, saveLocalNoteContent } from "./persistence";
 import { noteJournalScope, withInactiveNoteJournal } from "./noteJournalScope";
 import type { NoteSaveStatus, NoteSaveState, AppState, InternalAppState, WorkspaceStore } from "./workspaceTypes";
 import { taskWithCheckpoint } from "./workspaceHelpers";
@@ -519,6 +519,34 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
     return page.nextCursor || undefined;
   }
 
+  let unboundEdits = new Map<string, PendingNoteEdit>();
+  function restorePendingEdits(userId: string, pending: Map<string, PendingNoteEdit>) {
+    unboundEdits = unboundNoteEdits(userId);
+    for (const [id, edit] of pending) {
+      localNoteEdits.set(id, { ...edit, userId });
+      unboundEdits.delete(id);
+    }
+  }
+
+  // Only attach edits after the server has confirmed a live, owned note.
+  // Keep its original save condition even if the remote body has since changed.
+  function restoreCatalogEdits(userId: string, snapshot: KnowledgeBaseSnapshot) {
+    for (const [id, edit] of unboundEdits) {
+      if (!findFileById(snapshot.treeData, id)) continue;
+      unboundEdits.delete(id);
+      if (localNoteEdits.has(id)) continue;
+      localNoteEdits.set(id, { ...edit, userId });
+      snapshot.fileContents[id] = edit.content;
+      snapshot.treeData = updateFileMetadata(updateFileContentInTree(snapshot.treeData, id, edit.content), id, {
+        contentHash: edit.contentHash ?? undefined, updatedAt: edit.updatedAt ?? undefined,
+      });
+      if (!hasPendingLocalNoteContent(userId, id, edit.content)) {
+        saveLocalNoteContent(userId, id, edit.content, edit);
+      }
+      setNoteSaveState(id, noteSaveState("offline", "未同步的正文已恢复，联网后会自动提交。"));
+    }
+  }
+
   async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?: string | null) {
     const request = {};
     workspaceLoadRequest = request;
@@ -537,6 +565,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           ? preferredSelectedFileId : null;
         started = { ...initial, fileContents: { ...initial.fileContents } };
         partialCatalog = { userId, baseline: started };
+        restoreCatalogEdits(userId, initial);
         get().replaceSnapshot(initial);
         if (initial.selectedFileId) void readOpenedNote(initial.selectedFileId);
       });
@@ -561,6 +590,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       if (categories.length > 0 || notes.length > 0) {
         const current = snapshotFromState(useAppStore.getState());
         const snapshot = mergeWorkspaceRefresh(buildTreeFromRecords(categories, notes), started, current, userId);
+        restoreCatalogEdits(userId, snapshot);
         snapshot.selectedFileId = resolveSelectedFileId(
           snapshot.treeData,
           current.selectedFileId !== started.selectedFileId ? current.selectedFileId : preferredSelectedFileId ?? current.selectedFileId
@@ -611,6 +641,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       noteCreationRequests.clear();
       noteOpenRequests.clear();
       localNoteEdits.clear();
+      unboundEdits.clear();
       ownOfflineFallbacks.clear();
       trashRequest++;
       localStateCheckpoint = null;
@@ -1078,6 +1109,6 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       });
     },
   };
-  return { actions, noteSavesInFlight, noteOpenRequests, localNoteEdits, noteSaveState, get localStateCheckpoint() { return localStateCheckpoint; }, persistLocalCurrentState, clearScheduledNoteSave, readOpenedNote, flushOfflineNoteQueue, syncNoteContentBeforeAiEdit, syncKnowledgeBeforeBackup, loadTrash, loadStructuredWorkspace, reset };
+  return { actions, restorePendingEdits, noteSavesInFlight, noteOpenRequests, localNoteEdits, noteSaveState, get localStateCheckpoint() { return localStateCheckpoint; }, persistLocalCurrentState, clearScheduledNoteSave, readOpenedNote, flushOfflineNoteQueue, syncNoteContentBeforeAiEdit, syncKnowledgeBeforeBackup, loadTrash, loadStructuredWorkspace, reset };
 }
 export type NoteSync = ReturnType<typeof createNoteSync>;

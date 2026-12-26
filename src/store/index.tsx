@@ -83,7 +83,7 @@ export const useAppStore = create<InternalAppState>((set, get, api) => {
       const snapshot = loadLocalSnapshot(userId);
       const pending = loadPendingNoteEdits(userId, snapshot.treeData);
       const restored = noteSaveState("offline", "未同步的正文已恢复，联网后会自动提交。");
-      for (const [id, edit] of pending) localNoteEdits.set(id, { userId, ...edit });
+      sync.restorePendingEdits(userId, pending);
       set({
         hydratedUserId: userId,
         serverSyncReady: false,
