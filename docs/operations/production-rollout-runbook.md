@@ -61,3 +61,15 @@
 ### 目录分页与历史
 
 0018 在维护窗口创建三项排序索引，升级前核算临时空间和锁等待。先升级 API，再发布前端。新客户端从分类响应读 `catalogVersion`，带到笔记分页；409 时从头重读一次。老客户端仍可走原摘要游标和完整读取。回退客户端时无需删除索引或变更数据库。停写后恢复库应保留目录版本和两张表的变更触发器，不要绕过触发器写入。
+
+## 运行模式与恢复要求
+
+前端开发、CI 和 Docker 构建统一使用 Node 22。生产 Compose 使用生产覆盖文件，确认应用数据库卷、`/app/data/attachments` 的附件卷和实际项目名。外层代理与应用内 Nginx 均需覆盖应用前缀、API、流式转发和上传大小。先检查代理，再按[灾备手册](memory-and-disaster-recovery-runbook.md)核对下表。
+
+| 记忆配置 | 实际存储 | 备份及恢复 |
+| --- | --- | --- |
+| `MEMORY_ENGINE=hindsight`（默认） | 应用库保存来源和任务，Hindsight 使用独立存储 | 停写后按同一批次备份、还原两个数据库和附件卷，核对来源及删除任务 |
+| `MEMORY_ENGINE=local`，`MEMORY_INDEX_PROVIDER=none` | PostgreSQL 保存正式记忆 | 应用库和附件卷，若仍有历史 Hindsight 来源或未完成任务，仍需配对 |
+| 本地模式启用 `MEMORY_INDEX_PROVIDER=mem0` 或兼容的 `MEMORY_ENGINE=mem0` | PostgreSQL 保存正式记忆，Mem0 提供检索投影 | 同上，另核对索引配置和 Mem0 历史卷，必要时按事实重建投影 |
+
+切换配置不会自动搬迁旧数据。开发 Compose 的默认挂载不具备生产附件卷保证。不要用空目录或新卷的检查结果推断原有附件可恢复。

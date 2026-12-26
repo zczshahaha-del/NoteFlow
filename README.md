@@ -27,7 +27,7 @@
 - HttpOnly Cookie 认证、短期 JWT 访问令牌和可撤销的服务端会话
 - Docker Compose 部署
 - Nginx 静态资源托管和 `/api` 反向代理
-- LangGraph Agent 工作流、LlamaIndex RAG 和 Mem0 OSS 长期记忆
+- LangGraph Agent 工作流、LlamaIndex RAG，长期记忆默认使用 Hindsight。也可使用 PostgreSQL 本地存储，按需启用 Mem0 索引。详见[运行模式与恢复要求](docs/operations/production-rollout-runbook.md#运行模式与恢复要求)。
 
 ## 质量检查与发布
 
