@@ -345,6 +345,9 @@ try {
   await act(async () => useAppStore.setState({ chatLoading: false, chatMessages: [userMessage, { ...assistantMessage, text: "请求失败，请稍后重试。" }] }));
   assert.equal(conversationStatus(), null);
   assert.match(conversationContainer.querySelector('.chat-markdown').textContent, /请求失败/);
+  await act(async () => useAppStore.setState({ chatMessages: [userMessage,
+    { ...assistantMessage, text:"找到一条", retrievalStatus:"degraded", retrievalReasons:["vector_timeout"], sources:[{noteId:"n",noteTitle:"测试"}] }] }));
+  assert.match(conversationContainer.querySelector('[data-retrieval-status="degraded"]').textContent,/仅依据可用来源/);
   const changeComposerInput = async (value) => act(async () => {
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(composerInput, value);
     composerInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));

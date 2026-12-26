@@ -209,6 +209,9 @@ async def finish_agent_run(
             return False
         run.status = status
         run.output_text = answer
+        if message_metadata and message_metadata.get("retrievalStatus"):
+            run.metadata_json = {**(run.metadata_json or {}), "retrievalStatus": message_metadata["retrievalStatus"],
+                                 "retrievalReasons": message_metadata.get("retrievalReasons", [])}
         run.error_message = error_message
         run.finished_at = now
 

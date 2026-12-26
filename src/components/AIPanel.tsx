@@ -1210,7 +1210,14 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
             <div
               className={`nf-chat-message nf-chat-message--${msg.role}`}
               data-streaming={isStreaming}
+              data-retrieval-status={msg.retrievalStatus}
             >
+              {msg.retrievalStatus === "degraded" && Boolean(msg.sources?.length) && (
+                <p className="mb-1 text-[12px] text-jelly-text-muted">部分检索步骤未完成，以下回答仅依据可用来源。</p>
+              )}
+              {msg.retrievalStatus === "index_pending" && msg.contextMode !== "rag_v2_library" && (
+                <p className="mb-1 text-[12px] text-jelly-text-muted">索引更新中，当前笔记只能核对已保存的片段。</p>
+              )}
               {isStreaming && !msg.text.trim() ? (
                 <ChatGenerationStatus />
               ) : msg.role === "assistant" && msg.text ? (

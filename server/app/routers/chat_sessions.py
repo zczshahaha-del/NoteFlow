@@ -82,6 +82,8 @@ def _message_out(message: ChatMessage, draft_cards_by_run_id: dict[str, dict] | 
         "draftCard": draft_card,
         "createdAt": _utc_iso(message.created_at),
     }
+    if metadata.get("retrievalStatus"):
+        output.update(retrievalStatus=metadata["retrievalStatus"], retrievalReasons=metadata.get("retrievalReasons", []))
     if metadata.get("replyState") == "failed":
         output.update(streamState="failed", errorText=metadata.get("replyError"))
     elif metadata.get("replyState") == "cancelled":

@@ -66,6 +66,7 @@ def _langgraph_response(
         answer_parts: list[str] = []
         sources: list[dict] = []
         context_mode: Optional[str] = None
+        retrieval = {}
         failed = False
         error_message = ""
         done_event = None
@@ -102,6 +103,7 @@ def _langgraph_response(
                         elif event.type == "answer_replace":
                             answer_parts = [str(data.get("content") or "")]
                         elif event.type == "context":
+                            retrieval = {key: data[key] for key in ("retrievalStatus", "retrievalReasons") if key in data}
                             context_mode = data.get("contextMode")
                             sources = list(data.get("sources") or [])
                         elif event.type == "agent_error":
@@ -126,7 +128,7 @@ def _langgraph_response(
             committed = await _finish_agent_run(
                 user_id=user_id, session_id=session_id, run_id=run_id,
                 status=status, answer=answer,
-                context_mode=context_mode, sources=sources,
+                context_mode=context_mode, sources=sources, message_metadata=retrieval,
                 error_message=error_message or None,
                 learn_from_chat=status == "completed" and memory_enabled and not payload.retryAnswerOnly,
             )

@@ -709,8 +709,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
                 message.id === assistantMsg.id
                   ? {
                       ...message,
-                      contextMode: context.contextMode,
-                      sources: context.sources,
+                      ...context,
                     }
                   : message
               ),

@@ -57,7 +57,8 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
             await db.execute(delete(User).where(User.id == self.user.id))
 
     async def turn(self, question="我是硕士", *, intent="general_chat", **kwargs):
-        plan = TurnPlan(primary_intent=intent, context_sources=["user_memory"], confidence=1.0,
+        scopes = ["knowledge_base"] if kwargs.get("mode") == "ask_notes" else ["user_memory"]
+        plan = TurnPlan(primary_intent=intent, context_sources=scopes, confidence=1.0,
                         intent_parameters={"memory_action": "write"} if intent == "memory" else {})
         self.planner.return_value = {"turn_plan": plan.model_dump(mode="json"), "status": "ready"}
         response = await agent_turn.chat(AgentChatPayload(question=question, **kwargs), self.user)
@@ -294,3 +295,60 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
             log = await db.scalar(select(RagQueryLog).filter_by(user_id=self.user.id))
             self.assertIsNone(log.query_preview)
             self.assertNotIn("私人问题", str(log.metrics))
+
+    async def test_first_question_and_updated_note_until_index_ready(self):
+        from app.routers import notes
+        from app.services import index_worker
+
+        async def drain():
+            for _ in range(30):
+                if not await index_worker._claim_and_run_one():
+                    return
+            self.fail("index jobs stalled")
+
+        async def ask(term):
+            start = await self.turn(term, mode="ask_notes")
+            event, = (e for e in self.events if e.get("type") == "context")
+            history = (await api.get(start["sessionId"]+"/messages")).json()["messages"]
+            return self.run.output_text, event, history[-1]
+
+        self.enterContext(patch.multiple(cfg, EMBEDDING_PROVIDER="none", EMBEDDING_API_KEY="",
+                                         RAG_RERANK_ENABLED=False, RAG_VECTOR_ENABLED=False, RAG_BM25_ENABLED=True))
+        api = await self.session_api()
+        note_id = uuid4().hex
+        await notes.create_note(notes.NotePayload(id=note_id, title="采购", content="商品 MARIGOLD783"), self.user)
+        before, event, history = await ask("MARIGOLD783")
+        await drain()
+        _, ready, _ = await ask("MARIGOLD783")
+        self.assertEqual(len(ready.get("sources", [])), 1)
+        self.assertIn("索引", before)
+        self.assertNotIn("没有找到", before)
+        self.assertEqual((event["retrievalStatus"], history["retrievalStatus"]), ("index_pending",)*2)
+        self.assertEqual(ready["retrievalStatus"], "matched")
+        self.assertEqual(len(self.requests), 1)
+        await notes.update_note(note_id, notes.NoteUpdatePayload(content="商品 PIONEER318"), self.user)
+        answer, updated, _ = await ask("PIONEER318")
+        self.assertIn("索引", answer)
+        self.assertEqual(updated["retrievalStatus"], "index_pending")
+        self.assertEqual(updated.get("sources"), [])
+        miss, unrelated, _ = await ask("CITRON410")
+        self.assertEqual(unrelated["retrievalStatus"], "no_match")
+        self.assertIn("没有找到", miss)
+        await drain()
+        _, refreshed, _ = await ask("PIONEER318")
+        self.assertEqual(refreshed["retrievalStatus"], "matched")
+        self.assertEqual(len(self.requests), 2)
+
+    async def test_timeout_is_not_a_negative_answer(self):
+        self.enterContext(patch.multiple(cfg, RAG_BM25_ENABLED=False, RAG_VECTOR_ENABLED=True))
+        self.enterContext(patch("app.rag.pipeline.retrieval.vector_retrieve", side_effect=TimeoutError))
+        self.enterContext(patch("app.rag.pipeline.retrieval.title_retrieve", side_effect=RuntimeError("offline")))
+        start = await self.turn("CITRON410", mode="ask_notes")
+        self.assertNotIn("没有找到", self.run.output_text)
+        self.assertIn("重试", self.run.output_text)
+        event, = [e for e in self.events if e.get("type") == "context"]
+        self.assertEqual(event["retrievalStatus"], "degraded")
+        self.assertCountEqual(event["retrievalReasons"], ["vector_timeout", "title_failed"])
+        history = (await (await self.session_api()).get(start["sessionId"]+"/messages")).json()["messages"]
+        self.assertEqual(history[-1]["retrievalReasons"],event["retrievalReasons"])
+        self.assertFalse(self.requests)

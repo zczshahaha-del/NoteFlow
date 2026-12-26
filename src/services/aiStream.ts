@@ -2,7 +2,10 @@ import type { AgentToolAction, AgentToolTrace, ChatMessage, ChatSource, ChatPage
 export type { ChatPageState } from "../types";
 import { apiFetch, readApiError } from "./api";
 
-interface StreamPayload {
+type RetrievalInfo = Pick<ChatMessage, "retrievalStatus" | "retrievalReasons">;
+type StreamContext = RetrievalInfo & { contextMode: string; sources: ChatSource[] };
+
+interface StreamPayload extends RetrievalInfo {
   type?: string;
   sessionId?: string;
   runId?: string;
@@ -52,7 +55,7 @@ interface StreamRequest {
   signal?: AbortSignal;
   onDelta: (delta: string) => void;
   onFinishReason?: (reason: string) => void;
-  onContext?: (context: { contextMode: string; sources: ChatSource[] }) => void;
+  onContext?: (context: StreamContext) => void;
   onAnswerReplace?: (content: string) => void;
   onAgentSession?: (session: { sessionId: string; runId: string; intent: string; memoryEnabled?: boolean }) => void;
   onAgentDone?: (result: { sessionId: string; runId: string; status: string }) => void;
@@ -123,7 +126,7 @@ export async function askAIStream({
 }: AskAIParams & {
   onDelta: (delta: string) => void;
   onFinishReason?: (reason: string) => void;
-  onContext?: (context: { contextMode: string; sources: ChatSource[] }) => void;
+  onContext?: (context: StreamContext) => void;
   onAnswerReplace?: (content: string) => void;
   onAgentSession?: (session: { sessionId: string; runId: string; intent: string; memoryEnabled?: boolean }) => void;
   onAgentDone?: (result: { sessionId: string; runId: string; status: string }) => void;
@@ -307,6 +310,8 @@ async function streamAIResponse({
       if (data.type === "context") {
         onContext?.({
           contextMode: data.contextMode ?? "retrieval",
+          retrievalStatus: data.retrievalStatus,
+          retrievalReasons: data.retrievalReasons,
           sources: data.sources ?? [],
         });
         continue;

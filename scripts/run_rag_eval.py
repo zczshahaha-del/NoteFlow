@@ -7,6 +7,7 @@ import statistics
 import sys
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -41,6 +42,7 @@ def _markdown(report: dict) -> str:
         f"- MRR：{summary['mrr']}（门槛 {MIN_MRR}）",
         f"- nDCG@5：{summary['nDcgAt5']}（门槛 {MIN_NDCG_AT_5}）",
         f"- 引用字段覆盖率：{summary['citationCoverage']}",
+        f"- 检索状态：{report['retrievalStatuses']}",
         f"- 预期无结果准确率：{report['noAnswerAccuracy']}",
         f"- 跨用户泄漏：{report['crossUserLeakage']}",
         f"- 质量门禁：{'通过' if report['passed'] else '失败'}",
@@ -80,6 +82,8 @@ async def main_async(with_embeddings: bool) -> int:
     from app.services.markdown_index import create_index_job, run_index_job
     from app.services.note_library import hybrid_search_notes
     from app.rag.pipeline.context import build_context
+    from app.rag.pipeline.service import retrieval_outcome
+    from app.rag.service import RagRequest
     from app.rag.pipeline.reranker import rerank_with_fallback
     from app.rag.pipeline.retrieval import current_candidates
     from app.rag.pipeline.indexer import create_rag_index_job, run_rag_index_job
@@ -161,11 +165,14 @@ async def main_async(with_embeddings: bool) -> int:
                 owner = owner_ids[case["owner"]]
                 async with AsyncSessionLocal() as s:
                     legacy = await hybrid_search_notes(s, owner, case["query"])
-                ranked, _ = await rerank_with_fallback(case["query"], retrieval.candidates, limit=8)
+                ranked, rerank_trace = await rerank_with_fallback(case["query"], retrieval.candidates, limit=8)
                 citations = build_context(case["query"], await current_candidates(owner, ranked)).citations
                 layers = {"sections": [r.note_id for r in legacy],
                           "candidates": [r.note_id for r in retrieval.candidates],
                           "citations": [r.note_id for r in citations]}
+                status, reasons, _ = await retrieval_outcome(
+                    RagRequest(owner, case["query"]), retrieval, rerank_trace, citations)
+                evaluation.update(retrievalStatus=status, retrievalReasons=list(reasons))
                 evaluation["layers"] = layers
                 evaluation["forbiddenHits"] = len(forbidden.intersection(
                     key for values in layers.values() for key in values))
@@ -177,7 +184,7 @@ async def main_async(with_embeddings: bool) -> int:
         summary = summarize_rag_eval_results(results)
         no_answer_cases = [item for item in results if item["expectNoResults"]]
         no_answer_accuracy = round(
-            sum(1 for item in no_answer_cases if item["metrics"]["noResult"]) / max(1, len(no_answer_cases)), 4
+            sum(1 for item in no_answer_cases if item["retrievalStatus"] == "no_match" and item["metrics"]["noResult"]) / max(1, len(no_answer_cases)), 4
         )
         cross_user_leakage = sum(item["forbiddenHits"] for item in results if item["securityCritical"])
         consistent = all(
@@ -199,6 +206,7 @@ async def main_async(with_embeddings: bool) -> int:
             "datasetVersion": dataset["version"],
             "retrievalMode": "hybrid title/bm25/vector/weighted-rrf",
             "summary": summary,
+            "retrievalStatuses": dict(Counter(item["retrievalStatus"] for item in results)),
             "qualityGate": {
                 "minRecallAt5": MIN_RECALL_AT_5,
                 "minMrr": MIN_MRR,

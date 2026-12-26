@@ -13,6 +13,7 @@ from app.agent.contracts import RuntimeEvent
 from app.config import cfg
 from app.providers.contracts import ChatProviderRequest, ProviderChatMessage
 from app.rag.pipeline.context import validate_citation_indexes
+from app.rag.service import unavailable_answer
 from app.services.runtime_errors import IncompleteStream
 from app.services.selection_context import has_selection_scope, selection_context_text, whole_note_id
 
@@ -41,6 +42,7 @@ class ReadonlyAgentState(TypedDict, total=False):
     context_text: str
     sources: list[dict[str, Any]]
     rag_called: bool
+    retrieval: dict[str, Any]
     answer: str
     error_code: str
     error_message: str
@@ -91,9 +93,9 @@ async def _default_rag_search(state: ReadonlyAgentState) -> dict[str, Any]:
             note_id=note_id,
             limit_note_excerpts=True,
         ))
-        related = result.context_text if result.sources else "没有找到这篇笔记中可引用的段落。"
+        related = result.context_text if result.sources or result.retrieval_status in {"index_pending", "degraded"} else "没有找到这篇笔记中可引用的段落。"
         return {
-            "context_mode": "note_excerpt",
+            "context_mode": "note_excerpt", **result.status_fields(),
             "context_text": f"{selection}\n\n同一篇笔记的检索结果：\n{related}".strip(),
             "sources": result.sources,
         }
@@ -116,7 +118,8 @@ async def _default_rag_search(state: ReadonlyAgentState) -> dict[str, Any]:
             else str(page_state.get("unsavedContent") or "")
         ),
     ))
-    return {"context_mode": result.context_mode, "context_text": result.context_text, "sources": result.sources}
+    return {"context_mode": result.context_mode, "context_text": result.context_text,
+            "sources": result.sources, **result.status_fields()}
 
 
 async def _default_answer_stream(state: ReadonlyAgentState) -> AsyncIterator[dict[str, Any]]:
@@ -168,7 +171,7 @@ def new_readonly_state(
         history=history or [], page_state=page_state or {},
         turn_plan=resolved_plan,
         memory_enabled=memory_enabled,
-        status="running", sources=[], rag_called=False, answer="",
+        status="running", sources=[], rag_called=False, retrieval={}, answer="",
         error_code="", error_message="",
     )
 
@@ -289,22 +292,25 @@ def build_readonly_graph(
             result = await deps.rag_search(state)
             sources = list(result.get("sources") or [])
             rag_called = bool(result.get("rag_called", True))
+            retrieval = {key: result[key] for key in ("retrievalStatus", "retrievalReasons") if key in result}
             await deps.emit(RuntimeEvent(
                 type="context", status="success", sessionId=state.get("session_id"), runId=state.get("run_id"),
                 contextMode=str(result.get("context_mode") or "library"),
-                payload={"sources": sources, "ragCalled": rag_called, "readOnly": True},
+                payload={"sources": sources, "ragCalled": rag_called, "readOnly": True, **retrieval},
             ))
             return {
                 "context_mode": str(result.get("context_mode") or "library"),
                 "context_text": str(result.get("context_text") or ""),
-                "sources": sources, "rag_called": rag_called,
+                "sources": sources, "rag_called": rag_called, "retrieval": retrieval,
             }
         except Exception as exc:
             return {"error_code": "rag_read_failed", "error_message": str(exc), "status": "failed", "rag_called": True}
 
     async def answer(state: ReadonlyAgentState) -> dict[str, Any]:
         if state.get("requires_sources") and not state.get("sources"):
-            text = "我在你的笔记里没有找到相关内容。"
+            retrieval = state.get("retrieval") or {}
+            text = unavailable_answer(retrieval.get("retrievalStatus", "no_match"),
+                                      retrieval.get("retrievalReasons", []))
             await deps.emit(_choice_delta(text))
             return {"answer": text}
         parts: list[str] = []
