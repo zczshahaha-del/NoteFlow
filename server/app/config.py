@@ -167,9 +167,22 @@ class Config:
         )
 
     def validate_security(self) -> None:
+        profile = _env("NOTEFLOW_COMPOSE_PROFILE")
+        root_mode = _env("NOTEFLOW_ROOT_ENVIRONMENT")
+        if profile == "development" and (self.ENVIRONMENT != "development" or root_mode not in {"", "development"}):
+            raise RuntimeError("Production requires the docker-compose.prod.yml override")
+        if profile == "production" and self.ENVIRONMENT != "production":
+            raise RuntimeError("Production Compose requires production mode")
         if self.ENVIRONMENT != "production":
             return
-        if self.JWT_SECRET == "dev-only-change-this-secret" or len(self.JWT_SECRET) < 32:
+        if profile == "production":
+            if self.DB_PASSWORD in {"noteflow_password", "replace_with_postgres_password"}:
+                raise RuntimeError("Set a private POSTGRES_PASSWORD in the project .env")
+            if not self.FRONTEND_BASE_URL.startswith("https://") or not self.CORS_ORIGINS or any(
+                not origin.startswith("https://") for origin in self.CORS_ORIGINS
+            ):
+                raise RuntimeError("Production Compose requires HTTPS for FRONTEND_BASE_URL and CORS_ORIGIN")
+        if self.JWT_SECRET in {"dev-only-change-this-secret", "replace_with_a_long_random_secret"} or len(self.JWT_SECRET) < 32:
             raise RuntimeError("production JWT_SECRET must be at least 32 characters and must not use the development default")
         if not self.AUTH_COOKIE_SECURE:
             raise RuntimeError("AUTH_COOKIE_SECURE must be enabled in production")

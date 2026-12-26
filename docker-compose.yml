@@ -4,7 +4,7 @@ services:
     container_name: noteflow-postgres
     restart: unless-stopped
     ports:
-      - "5433:5432"
+      - "127.0.0.1:5433:5432"
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-noteflow}
       POSTGRES_USER: ${POSTGRES_USER:-noteflow}
@@ -23,7 +23,7 @@ services:
     container_name: noteflow-redis
     restart: unless-stopped
     ports:
-      - "6380:6379"
+      - "127.0.0.1:6380:6379"
     volumes:
       - redis_data:/data
     healthcheck:
@@ -40,10 +40,13 @@ services:
     env_file:
       - ./server/.env
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     environment:
       PORT: 8080
-      ENVIRONMENT: ${ENVIRONMENT:-development}
+      # Keep server/.env authoritative. An attempted production launch with
+      # only this file must not silently fall back to a development API.
+      NOTEFLOW_COMPOSE_PROFILE: development
+      NOTEFLOW_ROOT_ENVIRONMENT: ${ENVIRONMENT:-}
       NOTEFLOW_BASE_PATH: ${NOTEFLOW_BASE_PATH:-/}
       DB_HOST: postgres
       DB_PORT: 5432
@@ -70,7 +73,7 @@ services:
     container_name: noteflow-frontend
     restart: unless-stopped
     ports:
-      - "80:80"
+      - "127.0.0.1:80:80"
     depends_on:
       - backend
 

@@ -5,6 +5,7 @@ server {
 
   root /usr/share/nginx/html;
   index index.html;
+  client_max_body_size 1m;
 
   location ${NOTEFLOW_BASE_PATH}api/ {
     proxy_pass http://backend:8080/api/;
@@ -19,6 +20,15 @@ server {
     proxy_buffering off;
     proxy_cache off;
     proxy_read_timeout 3600s;
+
+    location = ${NOTEFLOW_BASE_PATH}api/attachments {
+      client_max_body_size 10m;
+      proxy_pass http://backend:8080/api/attachments;
+    }
+    location = ${NOTEFLOW_BASE_PATH}api/knowledge-backup/import {
+      client_max_body_size 25m;
+      proxy_pass http://backend:8080/api/knowledge-backup/import;
+    }
   }
 
   location = ${NOTEFLOW_BASE_PATH}index.html {

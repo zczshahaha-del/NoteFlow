@@ -39,6 +39,12 @@ jobs:
           python-version-file: .python-version
           cache: pip
           cache-dependency-path: server/requirements-test.txt
+      - name: Check production configuration and build inputs with synthetic files
+        env:
+          NOTEFLOW_TEST_BUILD_CONTEXT: 1
+        run: |
+          docker compose version
+          python -m unittest server.tests.test_deployment
       - run: npm ci
       - run: python -m pip install -r server/requirements-test.txt
       - name: Run the core checks in the runner's Chrome
