@@ -47,6 +47,32 @@ def _limits(lane):
     return cfg.AI_INTERACTIVE_CONCURRENCY, cfg.AI_INTERACTIVE_DAILY_UNITS
 
 
+async def _renew_active(account, key, nonce, stop, deadline):
+    """Extend only our live reservation. A failed renewal leaves the old deadline in force."""
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=LEASE_SECONDS / 3)
+            return
+        except TimeoutError:
+            pass
+        try:
+            # Measure from before the transaction, never past the database lease.
+            started = asyncio.get_running_loop().time()
+            async with asyncio.timeout(LEASE_DB_TIMEOUT), AsyncSessionLocal.begin() as session:
+                row = await session.get(AiAllowance, account, with_for_update=True)
+                lease = row.leases.get(key) if row else None
+                if not lease or lease[0] != nonce:
+                    return
+                now = float(await session.scalar(text("SELECT extract(epoch FROM clock_timestamp())")))
+                if lease[1] <= now:
+                    return
+                row.leases = {**row.leases, key: [nonce, now + LEASE_SECONDS]}
+            if not stop.is_set() and not deadline.expired():
+                deadline.reschedule(started + LEASE_SECONDS)
+        except Exception:
+            log_failure(logger, "ai_lease_renewal_failed", lane=account[1])
+
+
 @asynccontextmanager
 async def _reserve(account, units, *, preview_key=None):
     lane = account[1]
@@ -58,16 +84,29 @@ async def _reserve(account, units, *, preview_key=None):
     with anyio.CancelScope(shield=True):
         try:
             async with asyncio.timeout(LEASE_DB_TIMEOUT):
+                started = asyncio.get_running_loop().time()
                 await _acquire(account, units, key, prefix, nonce)
         except TimeoutError:
             raise HTTPException(503, "AI 额度检查超时，请稍后重试。", headers={"Retry-After": "5"}) from None
+    stop = asyncio.Event()
+    renewal = None
+    deadline = asyncio.timeout_at(started + LEASE_SECONDS)
     try:
         await anyio.lowlevel.checkpoint_if_cancelled()
-        yield
+        async with deadline:
+            renewal = asyncio.create_task(_renew_active(account, key, nonce, stop, deadline))
+            yield
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+        raise HTTPException(503, "AI 请求额度无法续期，请稍后重试。") from None
     finally:
         # The SSE task group remains cancelled at every await after disconnect.
         # Never hold a connection or shield the actual provider call.
         with anyio.CancelScope(shield=True):
+            stop.set()
+            if renewal is not None:
+                await renewal
             try:
                 async with asyncio.timeout(LEASE_DB_TIMEOUT), AsyncSessionLocal.begin() as session:
                     row = await session.get(AiAllowance, account, with_for_update=True)

@@ -196,6 +196,45 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
         result = await self.delayed("generate_edit_preview", self.create, duplicate)
         self.assertEqual(result["preview"]["newContent"], "改后")
 
+    async def test_lease_renewal_does_not_charge_or_resurrect_abandoned_slots(self):
+        from app.services import ai_budget
+        key = (self.user.id, "interactive")
+        with ai_account(*key), patch.object(cfg, "AI_INTERACTIVE_CONCURRENCY", 1), \
+                patch.object(ai_budget, "LEASE_SECONDS", 0.3):
+            async with provider_attempt({"input": ["一"]}):
+                async with S() as db:
+                    initial = await db.get(AiAllowance, key)
+                await asyncio.sleep(0.5)
+                with self.assertRaises(HTTPException) as denied:
+                    async with provider_attempt({"input": ["二"]}):
+                        pass
+                self.assertEqual(denied.exception.status_code, 429)
+                async with S() as db:
+                    renewed = await db.get(AiAllowance, key)
+                    self.assertEqual(renewed.units, initial.units)
+                    self.assertEqual(renewed.leases.keys(), initial.leases.keys())
+            async with S.begin() as db:
+                row = await db.get(AiAllowance, key)
+                self.assertEqual(row.leases, {})
+                row.leases = {"call:expired": ["dead", 0]}
+            async with provider_attempt({"input": ["三"]}):
+                async with S() as db:
+                    self.assertNotIn("call:expired", (await db.get(AiAllowance, key)).leases)
+
+    async def test_lost_lease_stops_call_and_does_not_release_successor(self):
+        from app.services import ai_budget
+        key = (self.user.id, "interactive")
+        with ai_account(*key), patch.object(ai_budget, "LEASE_SECONDS", 0.3):
+            with self.assertRaises(HTTPException) as lost:
+                async with provider_attempt({"input": ["一"]}):
+                    async with S.begin() as db:
+                        row = await db.get(AiAllowance, key, with_for_update=True)
+                        row.leases = {next(iter(row.leases)): ["other", 9999999999]}
+                    await asyncio.sleep(1)
+            self.assertEqual(lost.exception.status_code, 503)
+            async with S() as db:
+                self.assertEqual(list((await db.get(AiAllowance, key)).leases.values()), [["other", 9999999999]])
+
     async def test_slots_are_shared_across_tasks_and_released_on_cancel(self):
         started = asyncio.Event()
         async def hold():
