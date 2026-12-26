@@ -6,7 +6,7 @@ import { createCategory, deleteCategory, listCategories, updateCategory } from "
 import { createNote, deleteNote, getNote, listIndexJobs, loadCatalog, notePage, NoteVersionConflictError, reindexNote as reindexNoteRequest, restoreNote, restoreNoteVersion as restoreNoteVersionRequest, updateNote } from "../services/notes";
 import { hasRemoteConflict, getOfflineNoteEdit, listOfflineNoteEdits, queueOfflineNoteEdit, removeOfflineNoteEdit, type OfflineNoteEdit } from "../services/offlineQueue";
 import { buildTreeFromRecords, collectFileIds, collectFolderIds, findNode, findParentFolderId, insertNode, moveNodeToParent, noteName, reconcilePersistedNoteRecord, removeNode, renameNode, replaceNoteRecordInTree, titleFromNodeName, togglePinned, updateFileContentInTree, updateFileMetadata, updateNodeIndexStatus } from "./tree";
-import { type PendingNoteEdit, unboundNoteEdits, isBundledDemoSnapshot, clearLocalNoteContentIfMatches, clearRecoveredNoteEdit, hasPendingLocalNoteContent, listRecoverableNoteEdits, readRecoverableNoteEdit, rebaseLocalNoteContent, resolveSelectedFileId, saveLocalSnapshot, saveLocalNoteContent } from "./persistence";
+import { type PendingCreation, savePendingCreation, clearPendingCreation, type PendingNoteEdit, unboundNoteEdits, isBundledDemoSnapshot, clearLocalNoteContentIfMatches, clearRecoveredNoteEdit, hasPendingLocalNoteContent, listRecoverableNoteEdits, readRecoverableNoteEdit, rebaseLocalNoteContent, resolveSelectedFileId, saveLocalSnapshot, saveLocalNoteContent } from "./persistence";
 import { noteJournalScope, withInactiveNoteJournal } from "./noteJournalScope";
 import type { NoteSaveStatus, NoteSaveState, AppState, InternalAppState, WorkspaceStore } from "./workspaceTypes";
 import { taskWithCheckpoint } from "./workspaceHelpers";
@@ -53,7 +53,45 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
     void task.run();
   }
 
-  function mergeWorkspaceRefresh(remote: KnowledgeBaseSnapshot, started: KnowledgeBaseSnapshot, current: KnowledgeBaseSnapshot, userId: string) {
+  function startNoteCreation(initial: PendingCreation) {
+    const { id } = initial;
+    const ownerId = get().hydratedUserId;
+    const creation = {};
+    noteCreationRequests.set(id, creation);
+    const ownsCreation = () => get().hydratedUserId === ownerId && noteCreationRequests.get(id) === creation &&
+      Boolean(findFileById(get().treeData, id));
+    runWorkspaceOperation(`create:${id}`, id, '创建笔记', (active) => enqueueNoteMutation(id,
+      () => active() && ownsCreation() ? createNote(initial) : Promise.resolve(null)), (note) => {
+        if (!ownsCreation()) return;
+        if (!note || note.id !== id) throw new Error("创建响应与当前笔记不匹配，请重试。");
+        const current = get();
+        const currentNode = findFileById(current.treeData, id)!;
+        const content = localNoteEdits.has(id) ? (current.fileContents[id] ?? note.content) : note.content;
+        const merged = { ...note, content,
+          title: titleFromNodeName(currentNode.name) !== initial.title ? titleFromNodeName(currentNode.name) : note.title,
+          indexStatus: content !== note.content ? 'outdated' : note.indexStatus };
+        set({
+          fileContents: { ...current.fileContents, [note.id]: content },
+          treeData: replaceNoteRecordInTree(current.treeData, merged),
+        });
+        persistLocalCurrentState();
+        if (content === note.content) {
+          if (ownerId) clearLocalNoteContentIfMatches(ownerId, id, content);
+          clearScheduledNoteSave(id); localNoteEdits.delete(id); setNoteSaveState(id, noteSaveState('saved'));
+        } else {
+          advanceEditBase(id, { updatedAt: note.updatedAt, contentHash: note.creationContentHash ?? note.contentHash });
+          setNoteSaveState(id, noteSaveState('unsaved')); scheduleNoteSave(id, content);
+        }
+        noteCreationRequests.delete(id);
+        if (ownerId) clearPendingCreation(ownerId, id);
+      });
+  }
+
+  function retryPendingCreations() {
+    for (const id of noteCreationRequests.keys()) void workspaceOperations.get(`create:${id}`)?.run();
+  }
+
+  function mergeWorkspaceRefresh(remote: KnowledgeBaseSnapshot, started: KnowledgeBaseSnapshot, current: KnowledgeBaseSnapshot, userId: string, creatingAtStart: Set<string>) {
     const flatten = (nodes: FileNode[], parentId: string | null = null, result = new Map<string, { node: FileNode; parentId: string | null }>()) => {
       for (const node of nodes) { result.set(node.id, { node, parentId }); if (node.children) flatten(node.children, node.id, result); }
       return result;
@@ -93,7 +131,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       if (entry.parentId) keepLocal(entry.parentId);
     };
     for (const [id, entry] of local) {
-      if (!before.has(id) || pendingNodes.has(id) || noteCreationRequests.has(id) || (entry.node.type === 'file' && dirty(id))) keepLocal(id);
+      if (!before.has(id) || creatingAtStart.has(id) || pendingNodes.has(id) || noteCreationRequests.has(id) || (entry.node.type === 'file' && dirty(id))) keepLocal(id);
     }
     const roots: FileNode[] = [];
     for (const entry of next.values()) if (entry.node.type === 'folder') entry.node.children = [];
@@ -550,6 +588,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
   async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?: string | null) {
     const request = {};
     workspaceLoadRequest = request;
+    const creatingAtStart = new Set(noteCreationRequests.keys());
     let started = snapshotFromState(useAppStore.getState());
     const ownsRequest = () => workspaceLoadRequest === request && useAppStore.getState().hydratedUserId === userId;
     useAppStore.getState().setWorkspaceLoading(true);
@@ -589,7 +628,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       partialCatalog = null;
       if (categories.length > 0 || notes.length > 0) {
         const current = snapshotFromState(useAppStore.getState());
-        const snapshot = mergeWorkspaceRefresh(buildTreeFromRecords(categories, notes), started, current, userId);
+        const snapshot = mergeWorkspaceRefresh(buildTreeFromRecords(categories, notes), started, current, userId, creatingAtStart);
         restoreCatalogEdits(userId, snapshot);
         snapshot.selectedFileId = resolveSelectedFileId(
           snapshot.treeData,
@@ -606,7 +645,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           treeData: [],
           fileContents: {},
           selectedFileId: null,
-        }, started, current, userId);
+        }, started, current, userId, creatingAtStart);
         emptySnapshot.selectedFileId = resolveSelectedFileId(emptySnapshot.treeData, current.selectedFileId);
         useAppStore.getState().replaceSnapshot(emptySnapshot);
       }
@@ -752,9 +791,6 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
 
     addNode: (parentId, node) => {
       const ownerId = get().hydratedUserId;
-      const creation = {};
-      if (node.type === 'file') noteCreationRequests.set(node.id, creation);
-      const ownsCreation = () => get().hydratedUserId === ownerId && noteCreationRequests.get(node.id) === creation && Boolean(findFileById(get().treeData, node.id));
       set((state) => {
         const now = new Date().toISOString();
         const nextNode = node.type === "file"
@@ -781,9 +817,8 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           expandedFolderIds: nextExpanded,
         };
       });
-      persistLocalCurrentState();
-
       if (node.type === "folder") {
+        persistLocalCurrentState();
         runWorkspaceOperation(`create:${node.id}`, node.id, '创建文件夹', async (active, retrying) => {
           const latest = findNode(get().treeData, node.id);
           if (!latest) return null;
@@ -807,29 +842,11 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
         summary: node.summary ?? null, isPinned: Boolean(node.pinned),
         isFavorite: Boolean(node.favorite), tags: [...(node.tags ?? [])],
       };
-      runWorkspaceOperation(`create:${node.id}`, node.id, '创建笔记', (active) => enqueueNoteMutation(node.id,
-        () => active() && ownsCreation() ? createNote(initial) : Promise.resolve(null)), (note) => {
-          if (!note || !ownsCreation() || note.id !== node.id) return;
-          const current = get();
-          const currentNode = findFileById(current.treeData, node.id)!;
-          const content = localNoteEdits.has(node.id) ? (current.fileContents[node.id] ?? note.content) : note.content;
-          const merged = { ...note, content,
-            title: currentNode.name !== node.name ? titleFromNodeName(currentNode.name) : note.title,
-            indexStatus: content !== note.content ? 'outdated' : note.indexStatus };
-          set({
-            fileContents: { ...current.fileContents, [note.id]: content },
-            treeData: replaceNoteRecordInTree(current.treeData, merged),
-          });
-          persistLocalCurrentState();
-          if (content === note.content) {
-            if (ownerId) clearLocalNoteContentIfMatches(ownerId, node.id, content);
-            clearScheduledNoteSave(node.id); localNoteEdits.delete(node.id); setNoteSaveState(node.id, noteSaveState('saved'));
-          } else {
-            advanceEditBase(node.id, { updatedAt: note.updatedAt, contentHash: note.creationContentHash ?? note.contentHash });
-            setNoteSaveState(node.id, noteSaveState('unsaved')); scheduleNoteSave(node.id, content);
-          }
-          if (noteCreationRequests.get(node.id) === creation) noteCreationRequests.delete(node.id);
-        });
+      if (ownerId && !savePendingCreation(ownerId, initial)) {
+        set({workspaceError: "无法在本机保存创建请求，请在同步完成前保持页面打开。"});
+      }
+      startNoteCreation(initial);
+      persistLocalCurrentState();
     },
 
     updateNodeName: (id, name) => {
@@ -874,6 +891,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           delete nextSaveStates[fileId];
           localNoteEdits.delete(fileId);
           noteOpenRequests.delete(fileId);
+          if (state.hydratedUserId) clearPendingCreation(state.hydratedUserId, fileId);
           noteCreationRequests.delete(fileId);
           clearScheduledNoteSave(fileId);
         });
@@ -1109,6 +1127,6 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       });
     },
   };
-  return { actions, restorePendingEdits, noteSavesInFlight, noteOpenRequests, localNoteEdits, noteSaveState, get localStateCheckpoint() { return localStateCheckpoint; }, persistLocalCurrentState, clearScheduledNoteSave, readOpenedNote, flushOfflineNoteQueue, syncNoteContentBeforeAiEdit, syncKnowledgeBeforeBackup, loadTrash, loadStructuredWorkspace, reset };
+  return { actions, startNoteCreation, retryPendingCreations, restorePendingEdits, noteSavesInFlight, noteOpenRequests, localNoteEdits, noteSaveState, get localStateCheckpoint() { return localStateCheckpoint; }, persistLocalCurrentState, clearScheduledNoteSave, readOpenedNote, flushOfflineNoteQueue, syncNoteContentBeforeAiEdit, syncKnowledgeBeforeBackup, loadTrash, loadStructuredWorkspace, reset };
 }
 export type NoteSync = ReturnType<typeof createNoteSync>;

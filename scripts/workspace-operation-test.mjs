@@ -55,5 +55,60 @@ try {
   await reply(followUp, { note: { id: 'draft', title: '草稿', content: '重试保留输入', contentHash: 'edited', tags: [], indexStatus: 'indexed' } });
   assert.equal(store.getState().fileContents.draft, '重试保留输入');assert.equal(store.getState().noteSaveState.status, 'saved');
   assert.equal(store.getState().workspaceIssues.length, 0);
-  console.log(JSON.stringify({ ok: true, cases: 5, syntheticOnly: true }));
+  for (const lostReply of [false, true]) {
+    const id = lostReply ? 'ack-lost' : 'not-sent';
+    store.getState().addNode(null, {id, type:'file', name:'最初.md', content:'首稿', tags:['tag']});
+    const initial = await take('POST');
+    await reply(initial, {error:'模拟创建中断'}, 503);
+    store.getState().updateFileContent(id, '刷新前输入');
+    if (lostReply) {
+      localStorage.removeItem('noteflow:operations:tree-data');
+      localStorage.removeItem('noteflow:operations:file-contents');
+    }
+    store.getState().hydrate('other-account');
+    await tick();
+    assert.equal(requests.filter(r=>r.method==='POST' && !r.used).length, 0);
+    store.getState().hydrate('operations');
+    assert.equal(store.getState().fileContents[id], '刷新前输入');
+    store.getState().retryNoteSave(id);
+    await tick();
+    assert.equal(requests.some(r=>!r.used && r.method==='PUT'), false, 'After reload, replay creation before editing');
+    const replay = await take('POST');
+    assert.deepEqual(replay.body, initial.body);
+    assert.equal(requests.filter(r=>r.method==='POST' && r.body.id===id).length,2);
+    store.getState().updateFileContent(id, '恢复中继续输入');
+    await reply(replay,{note:{id,title:'最初',content:lostReply?'另一端已修改':'首稿',contentHash:lostReply?'other':'base',creationContentHash:'base',tags:['tag']}});
+    store.getState().retryNoteSave(id);
+    const saved=await take('PUT');
+    assert.equal(saved.body.content,'恢复中继续输入');
+    assert.equal(saved.body.expectedContentHash,'base');
+    await reply(saved,{note:{id,title:'最初',content:saved.body.content,contentHash:'done',tags:['tag']}});
+    store.getState().hydrate('operations');
+    await tick();
+    assert.equal(requests.filter(r=>r.method==='POST' && r.body.id===id).length,2,'Confirmed creations stay confirmed');
+  }
+  const {clearSyncedNotes} = await vite.ssrLoadModule('/src/store/persistence.ts');
+  store.getState().addNode(null, {id:'cancelled', type:'file', name:'撤销.md', content:''});
+  await reply(await take('POST'), {error:'创建失败'},503);
+  await assert.rejects(clearSyncedNotes('operations'), /未同步/);
+  store.getState().deleteNode('cancelled');
+  await reply(await take('DELETE'),{});
+  store.getState().hydrate('operations');
+  await tick();
+  assert.equal(requests.filter(r=>r.body?.id==='cancelled' && r.method==='POST').length,1);
+  assert(!store.getState().treeData.some(n=>n.id==='cancelled'));
+
+  // The catalog may have been read before a successful replay reached the server.
+  store.getState().addNode(null,{id:'in-flight', type:'file',name:'刚建.md',content:''});
+  await reply(await take('POST'),{},503);
+  store.getState().hydrate('operations');
+  store.getState().reloadWorkspace();
+  await tick();
+  const categories=requests.findLast(r=>r.url==='/api/categories');
+  await reply(categories,{categories:[]});
+  const catalog=requests.findLast(r=>r.url.startsWith('/api/notes?'));
+  await reply(await take('POST'),{note:{id:'in-flight',title:'刚建',content:'',contentHash:'base',tags:[]}});
+  await reply(catalog,{notes:[{id:'old',title:'旧',content:'',tags:[]}]});
+  assert(store.getState().treeData.some(n=>n.id==='in-flight'), 'Stale catalog must not hide a confirmed creation');
+  console.log(JSON.stringify({ ok: true, cases: 9, syntheticOnly: true }));
 } finally { await vite.close(); dom.window.close(); }

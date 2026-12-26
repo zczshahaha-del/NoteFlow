@@ -1,8 +1,9 @@
 import { listOfflineNoteEdits } from "../services/offlineQueue";
 import type { KnowledgeBaseSnapshot } from "../services/knowledgeBase";
+import type { NotePayload } from "../services/notes";
 import type { FileNode } from "../types";
 import { findFileById } from "../workspaceTree";
-import { updateFileContentInTree, updateFileMetadata } from "./tree";
+import { findNode, insertNode, noteName, updateFileContentInTree, updateFileMetadata } from "./tree";
 import { noteJournalScope, previousNoteJournalScope } from "./noteJournalScope";
 
 const BUNDLED_DEMO_FILE_IDS = new Set([
@@ -30,6 +31,35 @@ function saveToStorage(key: string, value: unknown) {
     localStorage.setItem(key, JSON.stringify(value));
     return true;
   } catch { return false; }
+}
+
+// The immutable POST survives independently of the per-tab edits made later.
+export type PendingCreation = Required<NotePayload>;
+const creationPrefix = (userId: string) => userStorageKey(userId, "note-create:");
+
+export function savePendingCreation(userId: string, payload: PendingCreation) {
+  return saveToStorage(creationPrefix(userId) + payload.id, payload);
+}
+
+export function clearPendingCreation(userId: string, noteId: string) {
+  try { localStorage.removeItem(creationPrefix(userId) + noteId); } catch {}
+}
+
+export function loadPendingCreations(userId: string): PendingCreation[] {
+  const prefix = creationPrefix(userId);
+  const records: PendingCreation[] = [];
+  try {
+    for (const key of Object.keys(localStorage)) {
+      if (!key.startsWith(prefix)) continue;
+      const item = loadFromStorage<PendingCreation | null>(key, null);
+      if (!item || typeof item.id !== "string" || !item.id || key !== prefix + item.id ||
+          item.idempotencyKey !== `create:${userId}:${item.id}` ||
+          typeof item.title !== "string" || typeof item.content !== "string" ||
+          !Array.isArray(item.tags) || !item.tags.every(tag => typeof tag === "string")) continue;
+      records.push(item);
+    }
+  } catch {}
+  return records;
 }
 
 // A synchronous, per-note journal: typing never serializes other notes, and there
@@ -186,7 +216,7 @@ export function isBundledDemoSnapshot(
   );
 }
 
-export function loadLocalSnapshot(userId: string): KnowledgeBaseSnapshot {
+export function loadLocalSnapshot(userId: string, creations: PendingCreation[] = []): KnowledgeBaseSnapshot {
   let treeData = loadFromStorage<FileNode[]>(
     userStorageKey(userId, "tree-data"),
     []
@@ -198,6 +228,19 @@ export function loadLocalSnapshot(userId: string): KnowledgeBaseSnapshot {
   if (isBundledDemoSnapshot({ treeData, fileContents, selectedFileId: null })) {
     treeData = [];
     fileContents = {};
+  }
+  // The POST may have been interrupted even before a tree could be saved.
+  // Only a creation intent (never a body journal alone) can add a missing ID.
+  for (const item of creations) {
+    if (findNode(treeData, item.id)) continue;
+    const file: FileNode = {
+      id: item.id, name: noteName(item.title), type: "file", content: item.content,
+      tags: item.tags, pinned: item.isPinned, favorite: item.isFavorite,
+      summary: item.summary ?? undefined, indexStatus: "pending",
+    };
+    treeData = item.categoryId && findNode(treeData, item.categoryId)?.type === "folder"
+      ? insertNode(treeData, item.categoryId, file) : [...treeData, file];
+    fileContents[item.id] = item.content;
   }
   // Only hydrate live note IDs from the authoritative tree, never resurrect a
   // deleted note from a journal. Empty strings are valid edits.
@@ -273,7 +316,7 @@ export function saveLocalSnapshot(
 export async function clearSyncedNotes(userId: string) {
   const offline = typeof indexedDB !== "undefined" && (await listOfflineNoteEdits(userId)).length > 0;
   const journal = Object.keys(localStorage).some(key =>
-    key.startsWith(draftPrefix(userId)) || key.startsWith(scopedDraftPrefix(userId)));
+    key.startsWith(creationPrefix(userId)) || key.startsWith(draftPrefix(userId)) || key.startsWith(scopedDraftPrefix(userId)));
   if (offline || journal) throw new Error("还有未同步的笔记，请在各标签页同步后再清除。");
   for (const suffix of ["file-contents", "tree-data", "selected-file-id"]) {
     localStorage.removeItem(userStorageKey(userId, suffix));
