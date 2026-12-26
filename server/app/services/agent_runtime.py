@@ -64,6 +64,9 @@ async def start_agent_run(payload: AgentChatPayload, user_id: str, intent: str) 
             chat_session.last_message_at = now
             chat_session.updated_at = now
 
+        # During planning there is no grant yet. A neighbouring turn may
+        # already be collecting evidence while this request is in progress.
+        allowed = payload.memoryEnabled and payload.mode != "ask_notes" and intent != "planning"
         run = AgentRun(
             id=_new_id(),
             session_id=chat_session.id,
@@ -74,7 +77,8 @@ async def start_agent_run(payload: AgentChatPayload, user_id: str, intent: str) 
             started_at=now,
             request_id=trace.request_id or None,
             trace_id=trace.trace_id or None,
-            metadata_json={"retryOfRunId": payload.retryOfRunId if payload.retryAnswerOnly else None},
+            metadata_json={"retryOfRunId": payload.retryOfRunId if payload.retryAnswerOnly else None,
+                           "memoryEnabled": allowed},
         )
         user_message = DbChatMessage(
             id=_new_id(),
@@ -86,6 +90,7 @@ async def start_agent_run(payload: AgentChatPayload, user_id: str, intent: str) 
             context_mode=payload.mode,
             metadata_json={
                 "chatMode": payload.mode,
+                "memoryEnabled": allowed,
                 "retryOfRunId": payload.retryOfRunId if payload.retryAnswerOnly else None,
                 "attachedSelection": {
                     "text": payload.pageState.selectedText,
@@ -170,11 +175,13 @@ async def update_agent_run_intent(
     run_id: str,
     step_id: str,
     intent: str,
+    memory_enabled: bool = False,
 ) -> None:
     async with AsyncSessionLocal() as db:
         run = await db.get(AgentRun, run_id)
         if run is not None and run.user_id == user_id:
             run.intent = intent
+            run.metadata_json = {**(run.metadata_json or {}), "memoryEnabled": memory_enabled}
         step = await db.get(AgentStep, step_id)
         if step is not None and step.user_id == user_id:
             step.output_summary = f"intent={intent}"
@@ -214,6 +221,13 @@ async def finish_agent_run(
             chat_session.updated_at = now
 
         retry_of_run_id = (run.metadata_json or {}).get("retryOfRunId")
+        allowed = (run.metadata_json or {}).get("memoryEnabled", True) and status == "completed" and not retry_of_run_id
+        if allowed:
+            user_message = await db.scalar(select(DbChatMessage).filter_by(
+                user_id=user_id, session_id=session_id, run_id=run_id, role="user",
+            ))
+            if user_message is not None:
+                user_message.metadata_json = {**(user_message.metadata_json or {}), "memoryEnabled": True}
         db.add(
             DbChatMessage(
                 id=_new_id(),
@@ -225,11 +239,12 @@ async def finish_agent_run(
                 context_mode=context_mode,
                 sources=sources or [],
                 metadata_json={**(message_metadata or {}), "retryOfRunId": retry_of_run_id,
+                               "memoryEnabled": bool(allowed),
                                "replyState": status, "replyError": error_message},
                 created_at=now,
             )
         )
-        if learn_from_chat and status == "completed" and answer and not retry_of_run_id:
+        if learn_from_chat and allowed and answer:
             from app.memory.chat_learning import enqueue_chat_learning
             try:
                 async with db.begin_nested():

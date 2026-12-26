@@ -7,6 +7,7 @@ interface StreamPayload {
   sessionId?: string;
   runId?: string;
   intent?: string;
+  memoryEnabled?: boolean;
   contextMode?: string;
   sources?: ChatSource[];
   id?: string;
@@ -53,7 +54,7 @@ interface StreamRequest {
   onFinishReason?: (reason: string) => void;
   onContext?: (context: { contextMode: string; sources: ChatSource[] }) => void;
   onAnswerReplace?: (content: string) => void;
-  onAgentSession?: (session: { sessionId: string; runId: string; intent: string }) => void;
+  onAgentSession?: (session: { sessionId: string; runId: string; intent: string; memoryEnabled?: boolean }) => void;
   onAgentDone?: (result: { sessionId: string; runId: string; status: string }) => void;
   onAgentError?: (error: { sessionId?: string; runId?: string; status: string; code?: string; message: string }) => void;
   onStreamError?: (error: { status: string; code?: string; message: string }) => void;
@@ -124,7 +125,7 @@ export async function askAIStream({
   onFinishReason?: (reason: string) => void;
   onContext?: (context: { contextMode: string; sources: ChatSource[] }) => void;
   onAnswerReplace?: (content: string) => void;
-  onAgentSession?: (session: { sessionId: string; runId: string; intent: string }) => void;
+  onAgentSession?: (session: { sessionId: string; runId: string; intent: string; memoryEnabled?: boolean }) => void;
   onAgentDone?: (result: { sessionId: string; runId: string; status: string }) => void;
   onAgentError?: (error: { sessionId?: string; runId?: string; status: string; code?: string; message: string }) => void;
   onToolTrace?: (trace: AgentToolTrace) => void;
@@ -239,6 +240,7 @@ async function streamAIResponse({
             sessionId: data.sessionId,
             runId: data.runId,
             intent: data.intent ?? "general_chat",
+            memoryEnabled: data.memoryEnabled,
           });
         }
         continue;

@@ -7,12 +7,21 @@ from datetime import datetime
 from sqlalchemy import select
 
 from app.memory.policy import classify_memory_content
+from app.schemas.agent import AgentChatMessageIn
 from app.models.db import AgentRun, ChatMessage, UserSettings
 from app.providers.memory_registry import uses_legacy_index
 from app.repositories.outbox import OutboxRepository
 
 
+def memory_context_allowed():
+    # Existing messages predate this field. Explicitly opted-out turns must
+    # never become evidence for a preceding or subsequent learning job.
+    return ChatMessage.metadata_json["memoryEnabled"].as_boolean().is_not(False)
+
+
 async def enqueue_chat_learning(session, run):
+    if (run.metadata_json or {}).get("memoryEnabled") is False:
+        return False
     content = run.input_text.strip()
     if not content or len(content) > 8000:
         return False
@@ -43,26 +52,41 @@ async def enqueue_chat_learning(session, run):
     return True
 
 
-async def learn_legacy_chat(session, item):
+async def memory_history_for_run(user_id: str, run_id: str):
+    """The client sends conversational history, not permission to learn it."""
     if not uses_legacy_index():
-        return
-    from app.memory.agent import save_memory_from_question
-    from app.schemas.agent import AgentChatMessageIn
+        return []
+    from app.database import AsyncSessionLocal
+    async with AsyncSessionLocal() as session:
+        run = await session.get(AgentRun, run_id)
+        if not run or run.user_id != user_id:
+            return []
+        return await _history(session, run)
 
-    run = await session.get(AgentRun, item.aggregate_id)
-    if not run or run.user_id != item.user_id or run.status != "completed":
-        return
+
+async def _history(session, run):
     rows = (await session.scalars(select(ChatMessage).where(
-        ChatMessage.user_id == run.user_id,
+        memory_context_allowed(), ChatMessage.user_id == run.user_id,
         ChatMessage.session_id == run.session_id,
         ChatMessage.created_at < run.started_at,
     ).order_by(ChatMessage.created_at.desc()).limit(8))).all()
-    history = [
+    return [
         AgentChatMessageIn(role=row.role, text=row.text)
         for row in reversed(rows)
         if row.role in {"user", "assistant"}
         and (row.metadata_json or {}).get("replyState") not in {"failed", "cancelled"}
     ]
+
+
+async def learn_legacy_chat(session, item):
+    if not uses_legacy_index():
+        return
+    from app.memory.agent import save_memory_from_question
+
+    run = await session.get(AgentRun, item.aggregate_id)
+    if not run or run.user_id != item.user_id or run.status != "completed" or (run.metadata_json or {}).get("memoryEnabled") is False:
+        return
+    history = await _history(session, run)
     await save_memory_from_question(
         run.user_id, run.input_text, history, explicit=False,
         expected_revision=(item.payload["generation"], item.payload["ruleVersion"]),

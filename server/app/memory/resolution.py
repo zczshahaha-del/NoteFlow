@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 
+from app.memory.chat_learning import memory_context_allowed
 from app.memory.control import effective_mission
 from app.memory.domain import MEMORY_SCOPES, MEMORY_TYPES, is_single_value_key
 from app.memory.engine import MemoryUnavailable
@@ -64,13 +65,13 @@ async def conversation(session, source, text, cutoff, excluded_runs, excluded_id
     if not meta.get("runId"):
         return text, [], source.created_at
     anchor = await session.scalar(select(ChatMessage).where(
-        ChatMessage.user_id == source.user_id, ChatMessage.run_id == meta["runId"],
+        memory_context_allowed(), ChatMessage.user_id == source.user_id, ChatMessage.run_id == meta["runId"],
         ChatMessage.session_id == meta["sessionId"], ChatMessage.role == "user"))
     if not anchor or anchor.run_id in excluded_runs or anchor.id in excluded_ids or anchor.text.strip() != text or (anchor.metadata_json or {}).get("retryOfRunId"):
         return "", [], source.created_at
     if cutoff and anchor.created_at <= cutoff:
         return "", [], anchor.created_at
-    base = select(ChatMessage).where(ChatMessage.user_id == source.user_id,
+    base = select(ChatMessage).where(memory_context_allowed(), ChatMessage.user_id == source.user_id,
         ChatMessage.session_id == anchor.session_id)
     if cutoff:
         base = base.where(ChatMessage.created_at > cutoff)

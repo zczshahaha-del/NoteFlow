@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from app.database import AsyncSessionLocal
 from app.deps import CurrentUser
 from app.memory.context import MemoryContextService
+from app.memory.chat_learning import memory_history_for_run as _memory_history
 from app.rag.service import RagRequest, configured_rag_service
 from app.repositories.drafts import DraftRepository
 from app.repositories.notes import NoteRepository
@@ -90,6 +91,7 @@ def _langgraph_response(
                         data = event.to_wire()
                         if event.type == "agent_session":
                             data.setdefault("intent", intent)
+                            data["memoryEnabled"] = memory_enabled
                         elif event.type == "choices" and not failed:
                             delta = _event_delta_text(data)
                             if delta and not answer_parts:
@@ -225,6 +227,7 @@ def _terminal_turn_response(
         yield _sse_format(
             {
                 "type": "agent_session",
+                "memoryEnabled": False,
                 "sessionId": session_id,
                 "runId": run_id,
                 "intent": intent,
@@ -575,9 +578,7 @@ async def handle_checkpoint_action(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -756,7 +757,7 @@ async def handle_memory(
     turn_plan, intent,
 ):
     if not memory_enabled:
-        answer = "记忆功能现在是关闭的，我不会保存或读取你的个人记忆。你可以在个人资料里重新开启。"
+        answer = "本轮已关闭记忆，未读取或修改长期记忆。"
         trace = await _record_tool_trace(
             user_id=user.id,
             run_id=run_id,
@@ -833,7 +834,7 @@ async def handle_memory(
         action = "disable_memory"
         output_summary = tool_summary
     else:
-        tool_summary, memories = await _save_memory_from_question(user.id, payload.question, payload.history)
+        tool_summary, memories = await _save_memory_from_question(user.id, payload.question, await _memory_history(user.id, run_id))
         action = "save_memory"
         output_summary = tool_summary
     trace = await _record_tool_trace(
@@ -1008,9 +1009,7 @@ async def handle_draft_continue(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -1109,9 +1108,7 @@ async def handle_draft_create(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -1192,9 +1189,7 @@ async def handle_edit_preview(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -1329,15 +1324,19 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
     context_plan = _context_plan_from_turn_plan(turn_plan)
     force_note_answer = ContextSource.KNOWLEDGE_BASE in turn_plan.context_sources
     intent = context_plan.primary_intent
+    blocked_retry = payload.retryAnswerOnly and intent not in {"general_chat", "note_search", "note_context_qa"}
+    requested = payload.memoryEnabled and payload.mode != "ask_notes" and not force_note_answer
+    memory_enabled = not blocked_retry and await _effective_memory_enabled(user.id, requested)
     await _update_agent_run_intent(
         user_id=user.id,
         run_id=run_id,
         step_id=route_step_id,
         intent=intent,
+        memory_enabled=memory_enabled,
     )
     # A retry may produce an answer, but must never replay a writing or memory
     # operation, even if the planner changes its classification on this attempt.
-    if payload.retryAnswerOnly and intent not in {"general_chat", "note_search", "note_context_qa"}:
+    if blocked_retry:
         return _terminal_turn_response(
             user_id=user.id,
             run_state=run_state,
@@ -1346,7 +1345,6 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
             status="failed",
         )
     active_checkpoint = await _checkpoint_for_plan(user.id, payload.sessionId, intent)
-    memory_enabled = await _effective_memory_enabled(user.id, not force_note_answer)
 
     draft_source_id = None
     if intent == "note_draft_create":
@@ -1399,6 +1397,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
         yield _sse_format(
             {
                 "type": "agent_session",
+                "memoryEnabled": memory_enabled,
                 "sessionId": session_id,
                 "runId": run_id,
                 "intent": intent,

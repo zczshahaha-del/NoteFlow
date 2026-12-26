@@ -58,7 +58,7 @@ jobs:
           export NOTEFLOW_NOTE_CONCURRENCY_DB_URL="postgresql+asyncpg://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/noteflow_note_concurrency_test"
           export NOTEFLOW_ATTACHMENT_TEST_DB_URL="postgresql+asyncpg://$DB_USER:$DB_PASSWORD@$DB_HOST:$DB_PORT/noteflow_attachment_recovery_test"
           python -m unittest server.tests.test_database_integration.DatabaseIntegrationTest.test_failed_note_insert_keeps_parameters_and_driver_detail_private \
-            server.tests.test_note_write_concurrency server.tests.test_attachment_recovery \
+            server.tests.test_chat_turn_db server.tests.test_note_write_concurrency server.tests.test_attachment_recovery \
             server.tests.test_note_index_revision server.tests.test_architecture_db server.tests.test_bm25_cache \
             server.tests.test_database_integration.DatabaseIntegrationTest.test_background_index_releases_connection_and_fences_stale_results
           python scripts/export_current_baseline.py --openapi-only --check
