@@ -9,7 +9,8 @@ from pydantic import BaseModel, Field
 from app.database import AsyncSessionLocal
 from app.config import cfg
 from app.deps import CurrentUser, get_current_user, redis_rate_limit
-from app.services.directory import lock_directory, visible_parents
+from app.services.directory import fits_category_depth, lock_directory, visible_parents
+from app.services.library_limits import MAX_CATEGORY_DEPTH, NoteBody, NoteTags, RecordId
 from app.models.db import Note, NoteCategory, NoteIndexJob, NoteSection, NoteVersion
 from app.repositories.index_jobs import IndexJobRepository
 from app.repositories.notes import NoteRepository
@@ -35,19 +36,19 @@ router = APIRouter(tags=["notes"])
 
 
 class CategoryPayload(BaseModel):
-    id: Optional[str] = None
+    id: Optional[RecordId] = None
     name: str = "新建文件夹"
     parentId: Optional[str] = None
     sortOrder: int = 0
 
 
 class NotePayload(BaseModel):
-    id: Optional[str] = None
+    id: Optional[RecordId] = None
     title: str = "未命名笔记"
     categoryId: Optional[str] = None
     summary: Optional[str] = None
-    tags: list[str] = []
-    content: str = ""
+    tags: NoteTags = Field(default_factory=list)
+    content: NoteBody = ""
     isPinned: bool = False
     isFavorite: bool = False
     idempotencyKey: Optional[str] = None
@@ -57,12 +58,12 @@ class NoteUpdatePayload(BaseModel):
     title: Optional[str] = None
     categoryId: Optional[str] = None
     summary: Optional[str] = None
-    tags: Optional[list[str]] = None
-    content: Optional[str] = None
+    tags: Optional[NoteTags] = None
+    content: Optional[NoteBody] = None
     isPinned: Optional[bool] = None
     isFavorite: Optional[bool] = None
     indexStatus: Optional[str] = None
-    source: str = "manual_edit"
+    source: str = Field(default="manual_edit", max_length=50)
     changeSummary: Optional[str] = None
     expectedUpdatedAt: Optional[str] = None
     expectedContentHash: Optional[str] = None
@@ -287,11 +288,13 @@ async def create_category(
     async with AsyncSessionLocal() as session:
         await lock_directory(session, user.id)
         await _ensure_category(session, user.id, payload.parentId)
+        if payload.parentId and not await fits_category_depth(session, user.id, payload.parentId):
+            raise HTTPException(422, f"目录最多支持 {MAX_CATEGORY_DEPTH} 层。")
         category = NoteCategory(
             id=(payload.id or random_id())[:64],
             user_id=user.id,
             name=_clean_category_name(payload.name),
-            parent_id=payload.parentId,
+            parent_id=payload.parentId or None,
             sort_order=payload.sortOrder,
         )
         session.add(category)
@@ -322,7 +325,11 @@ async def update_category(
         if "name" in payload.model_fields_set:
             category.name = _clean_category_name(payload.name)
         if parent_provided:
-            category.parent_id = payload.parentId
+            if next_parent_id and next_parent_id != category.parent_id and not await fits_category_depth(
+                session, user.id, next_parent_id, category.id
+            ):
+                raise HTTPException(422, f"移动后目录将超过 {MAX_CATEGORY_DEPTH} 层。")
+            category.parent_id = payload.parentId or None
         if "sortOrder" in payload.model_fields_set:
             category.sort_order = payload.sortOrder
         await session.commit()
@@ -511,8 +518,9 @@ def _creation_result(note: Note, payload: NotePayload, digest: str) -> dict:
     if note.deleted_at:
         raise HTTPException(410, "这篇笔记已移入回收站，请从回收站恢复。")
     if note.creation_digest is None:
-        # Old rows: only replay an exact match, never infer an earlier intent.
-        current = NotePayload(id=note.id if payload.id else None, title=note.title, content=note.content,
+        # Old rows may predate current limits. Hash the stored values as-is
+        # for comparison only, never treat them as a new write.
+        current = NotePayload.model_construct(id=note.id if payload.id else None, title=note.title, content=note.content,
                               tags=note.tags, summary=note.summary, categoryId=note.category_id,
                               isPinned=note.is_pinned, isFavorite=note.is_favorite)
         actual = _creation_digest(current)
