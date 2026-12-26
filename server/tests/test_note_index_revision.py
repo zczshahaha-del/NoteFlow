@@ -195,6 +195,39 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
                 await self.drain()
                 self.assertEqual((await reconcile(config))["queued"], 0)
 
+    async def test_cutover_requires_physical_index_rows_and_can_repair_them(self):
+        import sys
+        from pathlib import Path
+        from app.models.db import NoteChunk
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "scripts"), *sys.path]):
+            from reconcile_note_indexes import reconcile, ready_for_cutover
+
+        await notes.create_note(notes.NotePayload(title="空白", content=""), self.user)
+        await notes.create_note(notes.NotePayload(id=self.key, title="两节",
+                                content="# 第一节\nHAZEL alpha\n# 第二节\nHAZEL bravo"), self.user)
+        await self.drain()
+        args = SimpleNamespace(user_id=self.user.id, batch_size=10, after_note_id="", max_notes=10,
+                               apply=False, cursor_file=None, max_embedding_tokens=0)
+        self.assertTrue(ready_for_cutover(await reconcile(args)))
+        for model in (RagNode, NoteChunk):
+            async with S.begin() as s:
+                rows = (await s.scalars(select(model).filter_by(note_id=self.key))).all()
+                self.assertGreaterEqual(len(rows), 2)
+                await s.delete(rows[0])
+        report = await reconcile(args)
+        self.assertFalse(ready_for_cutover(report))
+        self.assertEqual(report["missing"], 2)
+        args.apply = True
+        self.assertEqual((await reconcile(args))["queued"], 2)
+        args.apply = False
+        self.assertFalse(ready_for_cutover(await reconcile(args)))
+        await self.drain()
+        self.assertTrue(ready_for_cutover(await reconcile(args)))
+        async with S.begin() as s:
+            for model in (RagNode, NoteChunk):
+                await s.execute(delete(model).where(model.note_id == self.key))
+        self.assertEqual((await reconcile(args))["missing"], 2)
+
     async def test_status_is_scoped_and_never_fabricates_citations(self):
         self.enterContext(patch.object(cfg, "RAG_VECTOR_ENABLED", True))
         await self.create()

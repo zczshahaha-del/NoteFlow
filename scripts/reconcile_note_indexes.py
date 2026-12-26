@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import sys
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -13,9 +13,11 @@ from sqlalchemy import select
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 from app.config import cfg
 from app.database import AsyncSessionLocal, engine
-from app.models.db import Note, NoteChunk, NoteEmbedding, NoteIndexJob, RagEmbedding, RagIndexState, RagNode
-from app.services.embeddings import embedding_enabled
-from app.services.markdown_index import legacy_embedding_inputs, parse_markdown_sections
+from app.models.db import Note, NoteChunk, NoteSection, NoteEmbedding, NoteIndexJob, RagEmbedding, RagIndexState, RagNode
+from app.services.embeddings import content_hash, embedding_enabled
+from app.services.markdown_index import (
+    legacy_embedding_inputs, parse_markdown_sections, split_section_chunks, _section_hash, _chunk_hash,
+)
 from app.rag.pipeline.indexer import parse_index_nodes, rag_embedding_inputs
 from app.services.note_indexing import ensure_index_jobs, profile, current_target
 
@@ -31,6 +33,48 @@ def budget(note, pipelines):
     return sum(len(t.encode()) + 8 for t in texts)
 
 
+async def index_inventory(session, notes):
+    """Only fetch compact row identities for this page, never embeddings or a second body copy."""
+    ids = [note.id for note in notes if not note.deleted_at]
+    actual = defaultdict(Counter)
+    if not ids:
+        return actual
+    queries = {
+        "sections": select(NoteSection.user_id, NoteSection.note_id, NoteSection.sort_order,
+                           NoteSection.content_hash).where(NoteSection.note_id.in_(ids)),
+        "chunks": select(NoteChunk.user_id, NoteChunk.note_id, NoteSection.sort_order,
+                         NoteChunk.chunk_index, NoteChunk.content_hash).join(
+                             NoteSection, NoteSection.id == NoteChunk.section_id
+                         ).where(NoteChunk.note_id.in_(ids), NoteSection.note_id == NoteChunk.note_id,
+                                 NoteSection.user_id == NoteChunk.user_id),
+        "rag": select(RagNode.user_id, RagNode.note_id, RagNode.id, RagNode.content_hash,
+                      RagNode.source_version).where(RagNode.note_id.in_(ids), RagNode.active.is_(True)),
+    }
+    for kind, query in queries.items():
+        for owner, note_id, *identity in await session.execute(query):
+            actual[owner, note_id, kind][tuple(identity)] += 1
+    return actual
+
+
+def check_inventory(note, state, actual, required):
+    owner = note.user_id
+    version = content_hash(note.content or "")
+    if "sections" not in required:
+        sections = parse_markdown_sections(note.content or "")
+        expected = Counter((s.sort_order, _section_hash(s.title, s.content)) for s in sections)
+        chunks = Counter((s.sort_order, i, _chunk_hash(note, s.title, chunk)) for s in sections
+                         for i, chunk in enumerate(split_section_chunks(s.content)))
+        if (note.index_version != version or expected != actual[owner, note.id, "sections"]
+                or chunks != actual[owner, note.id, "chunks"]):
+            required.add("sections")
+    if "rag" not in required:
+        nodes = parse_index_nodes(note)
+        expected = Counter((n.id, n.content_hash, version) for n in nodes)
+        if (state.user_id != owner or state.source_version != version or state.node_count != len(nodes)
+                or expected != actual[owner, note.id, "rag"]):
+            required.add("rag")
+
+
 async def reconcile(args):
     counts = Counter(scanned=0, queued=0, tokens=0, missing=0, unpublished=0, inFlight=0)
     cursor = args.after_note_id
@@ -43,6 +87,7 @@ async def reconcile(args):
             notes = (await s.scalars(query.with_for_update() if args.apply else query)).all()
             if not notes:
                 break
+            inventory = await index_inventory(s, notes)
             for note in notes:
                 jobs = (await s.scalars(select(NoteIndexJob).filter_by(
                     note_id=note.id, user_id=note.user_id).where(
@@ -76,6 +121,9 @@ async def reconcile(args):
                     if (not state or state.published_revision != note.search_revision or
                             state.published_profile != profile(True) or state.status != 'indexed'):
                         required.add('rag')
+                    before = len(required)
+                    check_inventory(note, state, inventory, required)
+                    counts['incompleteArtifacts'] += len(required) - before
                     if embedding_enabled() and await s.scalar(
                         select(RagNode.id).outerjoin(RagEmbedding, (
                             (RagEmbedding.node_id == RagNode.id) &
