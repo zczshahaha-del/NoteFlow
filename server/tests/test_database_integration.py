@@ -622,6 +622,43 @@ class DatabaseIntegrationTest(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.snapshot = asyncio.run(_database_snapshot())
 
+    def test_failed_note_insert_keeps_parameters_and_driver_detail_private(self):
+        import httpx
+        from app.deps import CurrentUser, get_current_user
+        from app.main import app
+
+        async def exercise():
+            owner = uuid.uuid4().hex
+            user = CurrentUser(id=owner, email=f"{owner}@local.test", display_name="测试")
+            markers = {"title": "PRIVATE_TITLE_65", "content": "PRIVATE_TEXT_65", "idempotencyKey": "PRIVATE_KEY_65"}
+            try:
+                async with AsyncSessionLocal.begin() as session:
+                    session.add(User(id=owner, email=user.email, display_name=user.display_name))
+                    await session.flush()
+                    session.add(Note(id=uuid.uuid4().hex, user_id=owner, title="old", content="",
+                                     idempotency_key=markers["idempotencyKey"], deleted_at=datetime.utcnow()))
+                with patch.dict(app.dependency_overrides, {get_current_user: lambda: user}):
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                        with self.assertLogs(level="INFO") as captured:
+                            response = await client.post("/api/notes", json=markers, headers={"X-Trace-Id": "trace-65"})
+                self.assertEqual(response.status_code, 500)
+                logs = "\n".join(captured.output)
+                for marker in markers.values():
+                    self.assertNotIn(marker, response.text)
+                    self.assertNotIn(marker, logs)
+                self.assertTrue(all(r.exc_info is None for r in captured.records))
+                self.assertIn("23505", logs)
+                self.assertIn("IntegrityError", logs)
+                self.assertIn("trace-65", logs)
+                self.assertEqual(response.json()["requestId"], response.headers["X-Request-Id"])
+                self.assertTrue(engine.sync_engine.hide_parameters)
+            finally:
+                async with AsyncSessionLocal.begin() as session:
+                    await session.execute(delete(User).where(User.id == owner))
+                await engine.dispose()
+
+        asyncio.run(exercise())
+
     def test_memory_lock_contention_is_bounded_and_cancellable(self) -> None:
         async def exercise() -> None:
             owner = uuid.uuid4().hex

@@ -18,7 +18,7 @@ from app.services.draft_trace import DraftRunLink, draft_stage
 from app.memory.planning import memory_read_plan_from_turn_plan
 from app.services.runtime_errors import public_error_message
 from app.agent.sse import encode_event
-from app.observability.context import trace_scope
+from app.observability.context import log_failure, trace_scope
 from app.agent.langgraph_readonly import new_readonly_state, postgres_checkpointer, stream_readonly_graph
 from app.agent.langgraph_turn import graph_waiting_for_clarification, invoke_turn_graph, new_turn_state
 from app.services.agent_runtime import finish_agent_run as _finish_agent_run, record_tool_trace as _record_tool_trace, start_agent_run as _start_agent_run, update_agent_run_intent as _update_agent_run_intent
@@ -1244,7 +1244,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
                 resume=payload.question if waiting else None,
             )
     except Exception as exc:
-        logger.exception("Turn planning failed")
+        log_failure(logger, "turn_planning_failed")
         answer = public_error_message(exc)
         await _update_agent_run_intent(
             user_id=user.id,
@@ -1620,7 +1620,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
         except RunStopped:
             yield _sse_format(_agent_done_event(session_id, run_id, "cancelled"))
         except Exception as e:
-            logger.exception("Agent chat failed for run %s (intent=%s)", run_id, intent)
+            log_failure(logger, "chat_failed", run_id=run_id, intent=intent)
             error_text = _public_error_message(e)
             trace = await _record_tool_trace(
                 user_id=user.id,

@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select, update
 
+from app.observability.context import log_failure
 from app.config import cfg
 from app.database import AsyncSessionLocal
 from app.models.db import Note, NoteEmbedding, NoteIndexJob
@@ -120,7 +121,7 @@ async def _keep_claim_alive(claim: NoteIndexJob) -> None:
                 if active_id is None:
                     return
         except Exception:
-            logger.exception("could not renew index claim %s", claim.id)
+            log_failure(logger, "index_claim_renewal_failed", job_id=claim.id)
 
 
 def _clear_claim(job: NoteIndexJob) -> None:
@@ -214,7 +215,7 @@ async def _run_claimed(job_id: str) -> bool:
     except Exception as exc:
         # The publishing transaction was rolled back. Record a retry separately,
         # leaving the previous visible index intact.
-        logger.exception("could not publish index job %s", job_id)
+        log_failure(logger, "index_publication_failed", job_id=job_id)
         return await _publish_index(claim, note, error=exc)
 
 
@@ -236,7 +237,7 @@ async def _worker_loop() -> None:
         except asyncio.CancelledError:
             break
         except Exception:
-            logger.exception("note index worker iteration failed")
+            log_failure(logger, "index_iteration_failed")
 
         _wake_event.clear()
         try:

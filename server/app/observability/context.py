@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
 import re
 import uuid
 from contextlib import contextmanager
@@ -66,3 +68,18 @@ def structured_log(logger, level: int, event: str, **fields: Any) -> None:
     context = {k: v for k, v in asdict(current_trace()).items() if v}
     record = {"event": event, **context, **redact_data(fields)}
     logger.log(level, json.dumps(record, ensure_ascii=False, default=str))
+
+
+def log_failure(logger: logging.Logger, event: str, **fields: Any) -> None:
+    """Log inside an except block without handing the exception to any handler.
+
+    SQL parameters, driver DETAIL, chained exceptions and provider messages can
+    all contain private content. Collect only diagnostic codes, never their text.
+    """
+    error = sys.exception()
+    fields["errorType"] = type(error).__name__
+    driver = getattr(error, "orig", error)
+    code = getattr(driver, "sqlstate", None)
+    if isinstance(code, str) and re.fullmatch(r"[A-Z0-9]{5}", code):
+        fields["sqlState"] = code
+    structured_log(logger, logging.ERROR, event, **fields)

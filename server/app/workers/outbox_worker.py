@@ -101,7 +101,7 @@ async def _loop() -> None:
         except asyncio.CancelledError:
             break
         except Exception as exc:
-            structured_log(logger, logging.ERROR, "outbox_iteration_failed", error=str(exc))
+            structured_log(logger, logging.ERROR, "outbox_iteration_failed", error=type(exc).__name__)
         _wake.clear()
         try:
             await asyncio.wait_for(_wake.wait(), timeout=max(1, cfg.OUTBOX_POLL_SECONDS))

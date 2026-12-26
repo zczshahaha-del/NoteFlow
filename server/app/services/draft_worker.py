@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 
+from app.observability.context import log_failure
 from app.services.prompt_templates import render_prompt
 from app.config import cfg
 from app.database import AsyncSessionLocal, engine
@@ -105,7 +106,7 @@ async def cancel_active_draft_generation(draft_id: str) -> bool:
     except asyncio.CancelledError:
         pass
     except Exception:
-        logger.exception("cancelled draft task ended with an error draft=%s", draft_id)
+        log_failure(logger, "draft_cancellation_failed", draft_id=draft_id)
     finally:
         if _active_claim_tasks.get(draft_id) is task:
             _active_claim_tasks.pop(draft_id, None)
@@ -411,7 +412,7 @@ async def _run_claim(draft_id: str, section_id: str, generation_key: str | None 
             content = await _generate_section(draft, section, link=link)
             error_text = ""
         except Exception as error:
-            logger.exception("draft section generation failed draft=%s section=%s", draft_id, section_id)
+            log_failure(logger, "draft_generation_failed", draft_id=draft_id, section_id=section_id)
             content = ""
             error_text = str(error)[:1000]
     except asyncio.CancelledError:
@@ -487,7 +488,7 @@ async def _worker_loop() -> None:
         except asyncio.CancelledError:
             break
         except Exception:
-            logger.exception("note draft worker could not run")
+            log_failure(logger, "draft_run_failed")
         try:
             await asyncio.wait_for(_stop_event.wait(), timeout=2.0)
         except asyncio.TimeoutError:
@@ -522,7 +523,7 @@ async def _process_generation_queue(connection) -> None:
         except asyncio.CancelledError:
             break
         except Exception:
-            logger.exception("note draft worker iteration failed")
+            log_failure(logger, "draft_iteration_failed")
 
         _wake_event.clear()
         try:

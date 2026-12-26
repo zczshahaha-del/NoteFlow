@@ -37,6 +37,7 @@ engine = create_async_engine(
     pool_timeout=cfg.DB_POOL_TIMEOUT,
     pool_recycle=3600,
     echo=False,
+    hide_parameters=True,
 )
 
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -51,8 +52,8 @@ async def wait_for_postgres(max_wait: float = 45.0):
                 await conn.execute(text("SELECT 1"))
             return
         except Exception as e:
-            last_err = e
-            logger.warning("waiting for PostgreSQL: %s", e)
+            last_err = type(e).__name__
+            logger.warning("waiting for PostgreSQL: %s", last_err)
             await asyncio.sleep(2)
     raise RuntimeError(f"failed to connect PostgreSQL: {last_err}")
 
@@ -80,7 +81,7 @@ async def init_redis():
         await redis_client.ping()
         logger.info("Redis connected")
     except Exception as e:
-        logger.warning("Redis unavailable, continuing without Redis: %s", e)
+        logger.warning("Redis unavailable, continuing without Redis: %s", type(e).__name__)
         if redis_client:
             await redis_client.close()
         redis_client = None
