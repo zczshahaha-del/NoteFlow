@@ -32,7 +32,8 @@ import {
 import { findFileById } from "../workspaceTree";
 import { handleRenderedCodeBlockAction, renderChatMarkdown } from "../utils/chatMarkdown";
 import { shouldSubmitChatInput } from "../utils/inputComposition";
-import type { AgentToolTrace, ChatMessage, ChatSource } from "../types";
+import { listChatSessions, previewChatDeletion, type DeletionPreview } from "../services/chatSessions";
+import type { AgentToolTrace, ChatMessage, ChatSource, ChatSessionSummary } from "../types";
 import { resolveAgentCheckpoint, type AgentTaskSnapshot } from "../services/agent";
 import { getNoteDraft } from "../services/drafts";
 import ChatGenerationStatus from "./ChatGenerationStatus";
@@ -401,6 +402,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   const [composerMode, setComposerMode] = useState<"chat" | "ask_notes">("chat");
   const activeComposerMode = chatSelection ? "chat" : composerMode;
   const selectionTooLong = (chatSelection?.text.length ?? 0) > CHAT_SELECTION_LIMIT;
+  const [skipMemory, setSkipMemory] = useState(false);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
   const [currentNoteReferenced, setCurrentNoteReferenced] = useState(true);
   const [inputComposing, setInputComposing] = useState(false);
@@ -415,6 +417,9 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   const [historyQuery, setHistoryQuery] = useState("");
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingSessionTitle, setEditingSessionTitle] = useState("");
+  const [archivedChats, setArchivedChats] = useState<ChatSessionSummary[] | null>(null);
+  const [hasMoreArchived, setHasMoreArchived] = useState(false);
+  const [deletionPreview, setDeletionPreview] = useState<DeletionPreview | null>(null);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [sessionActionBusy, setSessionActionBusy] = useState(false);
   const [sessionActionError, setSessionActionError] = useState("");
@@ -463,7 +468,8 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
     : undefined;
   const activeCheckpoint = pendingCheckpoint ?? agentTask?.checkpoint ?? null;
   const currentSession = chatSessions.find((session) => session.id === agentSessionId) ?? null;
-  const filteredChatSessions = chatSessions.filter((session) =>
+  const historySessions = archivedChats ?? chatSessions;
+  const filteredChatSessions = historySessions.filter((session) =>
     session.title.toLocaleLowerCase().includes(historyQuery.trim().toLocaleLowerCase())
   );
   const currentNoteTitle = selectedFile?.name.replace(/\.md$/i, "") ?? "";
@@ -526,6 +532,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   useEffect(() => {
     if (!historyOpen) {
       historyComposingRef.current = false;
+      setArchivedChats(null);
       return;
     }
     // The confirmation is a child operation, not an outside-menu dismissal.
@@ -611,21 +618,48 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
     }
   };
 
+  const loadArchived = async (more = false) => {
+    if (sessionActionBusy) return;
+    setSessionActionBusy(true);
+    setSessionActionError("");
+    setHistoryQuery("");
+    setEditingSessionId(null);
+    try {
+      const previous = more && archivedChats ? archivedChats : [];
+      const rows = await listChatSessions(60, true, previous.length);
+      setArchivedChats([...previous, ...rows]);
+      setHasMoreArchived(rows.length === 60);
+    } catch (error) {
+      setSessionActionError(error instanceof Error ? error.message : "读取归档失败");
+    } finally {
+      setSessionActionBusy(false);
+    }
+  };
+
   const returnToHistory = () => {
     setDeletingSessionId(null);
+    setSessionActionError("");
+    setDeletionPreview(null);
     requestAnimationFrame(() => {
       historyMenuRef.current?.querySelector<HTMLInputElement>('.nf-history-menu[data-open="true"] input[aria-label="搜索历史对话"]')?.focus({ preventScroll: true });
     });
   };
 
-  const handleDeleteChat = async () => {
+  const handleDeleteChat = async (action: "archive" | "preview" | "purge") => {
     if (!deletingSessionId || sessionActionBusy) return;
     setSessionActionBusy(true);
     setSessionActionError("");
     try {
-      await deleteChatSession(deletingSessionId);
+      if (action === "preview") {
+        setDeletionPreview(await previewChatDeletion(deletingSessionId));
+        return;
+      }
+      if (action === "purge" && !deletionPreview) return;
+      await deleteChatSession(deletingSessionId, action === "purge" ? deletionPreview!.confirmation : undefined);
+      setArchivedChats(rows => rows?.filter(s => s.id !== deletingSessionId) ?? null);
       returnToHistory();
     } catch (error) {
+      setDeletionPreview(null);
       setSessionActionError(error instanceof Error ? error.message : "删除对话失败");
     } finally {
       setSessionActionBusy(false);
@@ -898,8 +932,9 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
           selectedText,
           contextScope,
         },
-        { mode: activeComposerMode }
+        { mode: activeComposerMode, memoryEnabled: activeComposerMode === "chat" && !skipMemory }
       );
+      setSkipMemory(false);
       if (chatSelection) {
         setComposerMode("chat");
         clearChatSelection();
@@ -910,6 +945,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
       input,
       replyBusy,
       sendMessage,
+      skipMemory,
       activeComposerMode,
       selectionTooLong,
       chatSelection,
@@ -1059,6 +1095,10 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
             <Plus size={17} strokeWidth={1.65} />
             新建对话
           </button>
+          <button type="button" className="nf-soft-menu-item" disabled={sessionActionBusy}
+            onClick={() => { if (archivedChats) { setArchivedChats(null); setHistoryQuery(""); } else void loadArchived(); }}>
+            <History size={16} />{archivedChats ? "返回历史对话" : "管理已归档的对话"}
+          </button>
           <div className="mt-1 max-h-[360px] overflow-y-auto overscroll-contain pr-0.5">
             {chatSessionsLoading && filteredChatSessions.length === 0 ? (
               <div className="flex h-20 items-center justify-center text-[12px] text-jelly-text-muted">
@@ -1104,15 +1144,15 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                       </>
                     ) : (
                       <>
-                        <button type="button" onClick={() => void handleSwitchChat(session.id)} className="nf-history-name min-w-0 flex-1 truncate px-1 py-2 text-left" aria-current={session.id === agentSessionId || undefined} title={session.title}>
+                        <button type="button" onClick={() => archivedChats ? setDeletingSessionId(session.id) : void handleSwitchChat(session.id)} className="nf-history-name min-w-0 flex-1 truncate px-1 py-2 text-left" aria-current={session.id === agentSessionId || undefined} title={session.title}>
                           {session.title}
                         </button>
-                        <button
+                        {!archivedChats && <button
                           type="button"
                           onClick={(event) => { renameRowRef.current = event.currentTarget.closest(".nf-history-row"); setEditingSessionId(session.id); setEditingSessionTitle(session.title); }}
                           className="nf-history-action"
                           aria-label={`重命名${session.title}`}
-                        ><Pencil size={15} strokeWidth={1.65} /></button>
+                        ><Pencil size={15} strokeWidth={1.65} /></button>}
                         <button
                           type="button"
                           onClick={() => setDeletingSessionId(session.id)}
@@ -1125,6 +1165,8 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                 </Fragment>
               );
             })}
+            {archivedChats && hasMoreArchived && <button type="button" className="nf-soft-menu-item"
+              disabled={sessionActionBusy} onClick={() => void loadArchived(true)}>更多归档</button>}
           </div>
           {sessionActionError && <p className="nf-history-error px-3 pb-1 pt-2 text-[11px]">{sessionActionError}</p>}
         </SoftMenu>
@@ -1387,6 +1429,12 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                 </div>
               )}
             </div>
+            {activeComposerMode === "chat" && <button type="button"
+              title="开启长期记忆后，AI 可学习你的偏好和个人信息。可在设置中关闭或单独删除。本次停用后，本轮不会读写长期记忆。"
+              aria-pressed={skipMemory} onClick={() => setSkipMemory(value => !value)}
+              className={`text-[12px] ${skipMemory ? "text-jelly-blue" : "text-jelly-text-muted"}`}>
+              {skipMemory ? "本次已停用记忆" : "本次停用记忆"}
+            </button>}
             <button
               onClick={() => {
                 if (replyBusy) {
@@ -1436,22 +1484,33 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
               }
             }
           }}>
-          <div className="w-full max-w-sm rounded-2xl border border-[#dfe5e9] bg-white p-5 shadow-[0_24px_70px_rgba(25,39,50,0.22)]">
+          <div className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#dfe5e9] bg-white p-5 shadow-[0_24px_70px_rgba(25,39,50,0.22)]">
             <div className="flex items-start gap-3">
               <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-[#fff1ef] text-jelly-red"><Trash2 size={19} /></span>
               <div className="min-w-0">
                 <h3 className="text-[16px] font-semibold text-jelly-text">删除这段对话？</h3>
                 <p className="mt-1 line-clamp-2 text-[13px] leading-6 text-jelly-text-muted">
-                  {chatSessions.find((session) => session.id === deletingSessionId)?.title ?? "这段对话"}将从历史记录中移除，已经保存的笔记不会受到影响。
+                  {historySessions.find((session) => session.id === deletingSessionId)?.title ?? "这段对话"}
                 </p>
+                <div className="mt-2 text-[13px] leading-6 text-jelly-text-soft">
+                  {deletionPreview ? <>
+                    <p>将清除 {deletionPreview.messages} 条消息及选区、{deletionPreview.runs} 次运行和轨迹、{deletionPreview.checkpoints} 个检查点及 {deletionPreview.graphRows} 条图记录。</p>
+                    <p>清除 {deletionPreview.jobs} 条学习任务、{deletionPreview.sources} 条关联来源、{deletionPreview.copies} 份记忆副本。外部删除任务 {deletionPreview.external} 项，失败后会重试。</p>
+                    <p>保留独立保存的笔记、其他来源和手动编辑的记忆。旧记录中无法归属的记忆请在设置中单独删除。已有备份不受影响。</p>
+                    <p className="text-jelly-red">此操作无法撤销。</p>
+                  </> : <p>归档只从历史列表移除，消息、选区、运行轨迹、检查点和记忆仍保留，学习任务会继续。彻底删除前可先核对范围。两者都保留已保存的笔记。</p>}
+                </div>
               </div>
             </div>
             {sessionActionError && <p className="mt-3 text-[12px] text-jelly-red">{sessionActionError}</p>}
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex flex-wrap justify-end gap-2">
               <button type="button" autoFocus onClick={returnToHistory} disabled={sessionActionBusy} className="h-9 rounded-xl border border-[#dfe5e9] px-4 text-[13px] font-medium text-jelly-text-soft hover:bg-[#f6f8fa] disabled:opacity-50">取消</button>
-              <button type="button" onClick={() => void handleDeleteChat()} disabled={sessionActionBusy} className="inline-flex h-9 items-center rounded-xl bg-jelly-red px-4 text-[13px] font-semibold text-white hover:brightness-95 disabled:opacity-50">
+              {!deletionPreview && !archivedChats && <button type="button" onClick={() => void handleDeleteChat("archive")}
+                disabled={sessionActionBusy} className="nf-button">仅归档</button>}
+              <button key={deletionPreview ? "purge" : "preview"} type="button"
+                onClick={() => void handleDeleteChat(deletionPreview ? "purge" : "preview")} disabled={sessionActionBusy} className="inline-flex h-9 items-center rounded-xl bg-jelly-red px-4 text-[13px] font-semibold text-white hover:brightness-95 disabled:opacity-50">
                 {sessionActionBusy && <Loader2 size={14} className="mr-1.5 animate-spin" />}
-                删除
+                {deletionPreview ? "确认彻底删除" : "预览彻底删除"}
               </button>
             </div>
           </div>

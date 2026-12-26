@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy import select
+
+from app.services.chat_erasure import erase_chat
 
 from app.database import AsyncSessionLocal
 from app.deps import CurrentUser, get_current_user
@@ -140,6 +143,8 @@ async def _owned_session(user_id: str, session_id: str) -> ChatSession:
 async def list_chat_sessions(
     limit: int = 60,
     user: CurrentUser = Depends(get_current_user),
+    archived: bool = False,
+    offset: int = 0,
 ):
     safe_limit = max(1, min(limit, 200))
     async with AsyncSessionLocal() as db:
@@ -147,10 +152,10 @@ async def list_chat_sessions(
             select(ChatSession)
             .where(
                 ChatSession.user_id == user.id,
-                ChatSession.archived_at.is_(None),
+                ChatSession.archived_at.is_not(None) if archived else ChatSession.archived_at.is_(None),
             )
-            .order_by(ChatSession.last_message_at.desc(), ChatSession.updated_at.desc())
-            .limit(safe_limit)
+            .order_by(ChatSession.last_message_at.desc(), ChatSession.updated_at.desc(), ChatSession.id)
+            .offset(max(0, offset)).limit(safe_limit)
         )
         return {"sessions": [_session_out(item) for item in result.scalars().all()]}
 
@@ -243,6 +248,20 @@ async def update_chat_session(
         await db.commit()
         await db.refresh(session)
         return {"session": _session_out(session)}
+
+
+class PurgeChat(BaseModel):
+    confirmation: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.get("/{session_id}/deletion-preview")
+async def preview_chat_deletion(session_id: str, user: CurrentUser = Depends(get_current_user)):
+    return await erase_chat(user.id, session_id)
+
+
+@router.post("/{session_id}/purge")
+async def purge_chat_session(session_id: str, body: PurgeChat, user: CurrentUser = Depends(get_current_user)):
+    return await erase_chat(user.id, session_id, body.confirmation)
 
 
 @router.delete("/{session_id}")

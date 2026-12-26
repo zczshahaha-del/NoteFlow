@@ -64,11 +64,15 @@ class LlamaIndexRagService:
             max_excerpt_chars=800 if request.limit_note_excerpts else None,
         )
         sources = [citation_to_dict(citation) for citation in context.citations]
-        trace = {**retrieval.trace, "reranker": rerank_trace, "context": {
+        # Keep operational metrics only. The query plan includes the original
+        # question, extracted terms and paraphrases.
+        trace = {key: retrieval.trace[key] for key in
+                 ("provider", "permissionFilter", "channels", "rrf", "cache") if key in retrieval.trace}
+        trace.update({"reranker": rerank_trace, "context": {
             "citationCount": len(context.citations),
             "tokenCount": context.token_count,
             "droppedCount": context.dropped_count,
-        }}
+        }})
         elapsed_ms = int((time.perf_counter() - started) * 1000)
         active_trace = current_trace()
         async with AsyncSessionLocal() as session:
@@ -77,7 +81,7 @@ class LlamaIndexRagService:
                     id=random_id(),
                     user_id=request.user_id,
                     query_hash=hashlib.sha256(request.question.encode()).hexdigest(),
-                    query_preview=" ".join(request.question.split())[:300],
+                    query_preview=None,
                     provider="llamaindex",
                     mode="rag_v2_hybrid",
                     candidate_count=len(retrieval.candidates),

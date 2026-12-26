@@ -44,7 +44,7 @@ async def start_agent_run(payload: AgentChatPayload, user_id: str, intent: str) 
                     ChatSession.id == payload.sessionId,
                     ChatSession.user_id == user_id,
                     ChatSession.archived_at.is_(None),
-                )
+                ).with_for_update()
             )
             chat_session = result.scalar_one_or_none()
 
