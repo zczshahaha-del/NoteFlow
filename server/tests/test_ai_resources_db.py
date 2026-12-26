@@ -109,11 +109,53 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
         result = await self.delayed("generate_edit_preview", rewrite, self.save)
         self.assertEqual(result["newContent"], "改后")
 
+    async def test_batch_must_finish_both_generation_and_review(self):
+        import httpx
+        from app.memory.context import MemoryContextService
+        from app.models.db import NoteDraft, NoteDraftSection
+        from app.services import draft_worker
+
+        client = httpx.AsyncClient
+        self.enterContext(patch.object(cfg, "DEEPSEEK_API_KEY", "offline"))
+        self.enterContext(patch.object(cfg, "AI_CACHE_ENABLED", False))
+        self.enterContext(patch.object(MemoryContextService, "enabled", AsyncMock(return_value=False)))
+        for reasons in [("length", "length"), ("stop", "length"), ("stop", "stop")]:
+            with self.subTest(reasons=reasons):
+                uid, did, sid = self.user.id, uuid4().hex, uuid4().hex
+                async with S.begin() as db:
+                    db.add(NoteDraft(id=did, user_id=uid, title="教案", topic="教学目标",
+                                     draft_config={}, status="generating"))
+                    await db.flush()
+                    db.add(NoteDraftSection(id=sid, draft_id=did, user_id=uid, title="目标",
+                        outline_text="学习目标", content="已有可用正文", status="generating", generation_key="claim"))
+
+                calls = []
+                def respond(request):
+                    reason = reasons[len(calls)]
+                    calls.append(reason)
+                    text = "正文未完" if reason == "length" else "完整正文"
+                    return httpx.Response(200, json={"choices": [
+                        {"finish_reason": reason, "message": {"content": text}}
+                    ]})
+
+                with patch.object(ai.httpx, "AsyncClient",
+                                  lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
+                    await draft_worker._run_claim(did, sid, "claim")
+                async with S() as db:
+                    saved = await db.get(NoteDraftSection, sid)
+                    if "length" in reasons:
+                        self.assertEqual((saved.status, saved.content), ("failed", "已有可用正文"))
+                        self.assertIn("长度上限", (await db.get(NoteDraft, did)).draft_config["generationJob"]["error"])
+                    else:
+                        self.assertEqual(saved.status, "generated")
+                        self.assertIn("完整正文", saved.content)
+                self.assertEqual(calls, list(reasons[:1] if reasons[0] == "length" else reasons))
+
     async def test_daily_limit_does_not_start_a_second_model_request(self):
         client = AsyncMock()
         client.__aenter__.return_value = client
         client.post.return_value = SimpleNamespace(status_code=200, json=lambda: {
-            "choices": [{"message": {"content": "ok"}}]})
+            "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]})
         async def model(**kwargs):
             await ai.complete_chat([{"role": "user", "content": "x" * 180}], max_tokens=100)
             return ANSWER

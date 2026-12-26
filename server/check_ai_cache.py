@@ -53,7 +53,7 @@ def _complete_chat_key(messages: list[dict], max_tokens: int = 1200, temperature
         max_tokens=ai_service._normalize_max_tokens(max_tokens),
         temperature=ai_service._clamp_temperature(temperature),
     )
-    return ai_cache_key("complete-chat", body)
+    return ai_cache_key(ai_service.COMPLETION_CACHE, body)
 
 
 def _stream_note_key(req: NoteGenerateRequest) -> str:
