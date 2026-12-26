@@ -1,5 +1,5 @@
 import { apiFetch, readApiError, readApiJson } from "./api";
-import { listCategories, type NoteCategoryRecord } from "./categories";
+import { categoryCatalog, type NoteCategoryRecord } from "./categories";
 import type { ChatSource } from "../types";
 
 export interface NoteRecord {
@@ -109,8 +109,9 @@ interface NotePage {
   snapshotVersion?: string;
 }
 
-export async function notePage(scope: "active" | "trash", cursor?: string): Promise<NotePage> {
+export async function notePage(scope: "active" | "trash", cursor?: string, catalogVersion?: string): Promise<NotePage> {
   const url = new URLSearchParams({ scope, limit: "200", includeContent: "false" });
+  if (catalogVersion) url.set("catalogVersion", catalogVersion);
   if (cursor) url.set("cursor", cursor);
   const response = await apiFetch(`/api/notes?${url}`);
   if (response.status === 409) throw new NoteVersionConflictError("目录已变化，请重新加载");
@@ -126,25 +127,37 @@ async function verifySnapshot(categories: NoteCategoryRecord[], notes: NoteListR
   if (hex !== version) throw new NoteVersionConflictError("目录已变化，请重新加载");
 }
 
-export async function loadCatalog(current: () => boolean) {
+export async function loadCatalog(
+  current: () => boolean,
+  showFirstPage?: (categories: NoteCategoryRecord[], notes: NoteListRecord[]) => void,
+) {
   for (let attempt = 0; ; attempt++) {
     try {
-      const categories = await listCategories();
+      const { categories, catalogVersion } = await categoryCatalog();
+      const seenCursors = new Set<string>();
       const records = new Map<string, NoteListRecord>();
       let cursor: string | undefined;
       let version: string | undefined;
       do {
         if (!current()) throw new Error("工作区已切换");
-        const page = await notePage("active", cursor);
-        if (cursor && (page.nextCursor === cursor || version !== page.snapshotVersion)) {
+        const page = await notePage("active", cursor, catalogVersion);
+        if (!current()) throw new Error("工作区已切换");
+        if ((catalogVersion && catalogVersion !== page.snapshotVersion) ||
+            (cursor && version !== page.snapshotVersion) ||
+            (page.nextCursor && seenCursors.has(page.nextCursor))) {
           throw new NoteVersionConflictError("目录已变化，请重新加载");
         }
         version = page.snapshotVersion;
-        for (const note of page.notes) records.set(note.id, note);
+        for (const note of page.notes) {
+          if (records.has(note.id)) throw new NoteVersionConflictError("目录已变化，请重新加载");
+          records.set(note.id, note);
+        }
+        if (!cursor && catalogVersion && page.nextCursor) showFirstPage?.(categories, page.notes);
         cursor = page.nextCursor || undefined;
+        if (cursor) seenCursors.add(cursor);
       } while (cursor);
       const notes = Array.from(records.values());
-      await verifySnapshot(categories, notes, version);
+      if (!catalogVersion) await verifySnapshot(categories, notes, version);
       return { categories, notes: notes.filter(note => !note.deletedAt) };
     } catch (error) {
       if (!current() || attempt || !(error instanceof NoteVersionConflictError)) throw error;

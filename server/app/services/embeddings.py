@@ -8,6 +8,8 @@ from typing import Iterable
 
 import httpx
 
+from app.services.ai_budget import provider_attempt
+
 from app.config import cfg
 from app.services.observability import record_metric, record_provider_usage
 
@@ -63,7 +65,7 @@ async def embed_texts(texts: list[str]) -> EmbeddingBatchResult:
     url = f"{cfg.EMBEDDING_BASE_URL}/embeddings"
     timeout = httpx.Timeout(float(cfg.EMBEDDING_TIMEOUT_SECONDS))
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with provider_attempt(payload), httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
                 url,
                 headers={

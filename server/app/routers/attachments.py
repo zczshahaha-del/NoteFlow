@@ -1,16 +1,13 @@
 from __future__ import annotations
 
-import mimetypes
-import re
 from datetime import datetime
-from pathlib import Path
 from typing import Optional
-from urllib.parse import unquote
 
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Response
 from app.config import cfg
 from app.deps import CurrentUser, get_current_user
 from app.models.db import NoteAttachment
+from app.services.attachment_policy import UnsupportedAttachment, safe_filename, validated_content_type
 from app.services.attachment_service import AttachmentService
 
 router = APIRouter(tags=["attachments"])
@@ -18,12 +15,6 @@ router = APIRouter(tags=["attachments"])
 
 def _dt(value: Optional[datetime]) -> Optional[str]:
     return value.isoformat() if value else None
-
-
-def _safe_filename(value: str) -> str:
-    name = Path(unquote(value).strip().replace("\\", "/")).name
-    name = re.sub(r"[^\w.()\-\u4e00-\u9fff ]+", "-", name).strip(" .-")
-    return (name or "attachment")[:180]
 
 
 def _attachment_out(item: NoteAttachment) -> dict:
@@ -39,32 +30,12 @@ def _attachment_out(item: NoteAttachment) -> dict:
     }
 
 
-def validated_content_type(file_name: str, claimed: str | None, content: bytes) -> str:
-    content_type = (claimed or mimetypes.guess_type(file_name)[0] or "application/octet-stream").split(";", 1)[0].strip().lower()
-    allowed = {"application/octet-stream", "application/pdf", "application/zip", "text/plain", "text/markdown", "text/csv", "image/png", "image/jpeg", "image/gif", "image/webp"}
-    active_extensions = {".html", ".htm", ".xhtml", ".svg", ".xml", ".js", ".mjs"}
-    if content_type in {"text/html", "application/xhtml+xml", "image/svg+xml", "text/javascript", "application/javascript", "text/xml", "application/xml"} or Path(file_name).suffix.lower() in active_extensions:
-        raise HTTPException(status_code=415, detail="unsupported or active attachment type")
-    if re.search(rb"<(?:!doctype\s+html|html|svg|script)\b", content[:4096].lstrip().lower()):
-        raise HTTPException(status_code=415, detail="active HTML/SVG attachments are not allowed")
-    image_checks = {
-        "image/png": content.startswith(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg": content.startswith(b"\xff\xd8\xff"),
-        "image/gif": content.startswith((b"GIF87a", b"GIF89a")),
-        "image/webp": content.startswith(b"RIFF") and content[8:12] == b"WEBP",
-    }
-    if content_type in image_checks and not image_checks[content_type]:
-        raise HTTPException(status_code=415, detail="image content does not match its type")
-    # Unknown document formats remain downloadable without trusting their MIME.
-    return content_type if content_type in allowed else "application/octet-stream"
-
-
 def attachment_response(item: NoteAttachment, content: bytes) -> Response:
     # Historical uploads may contain active formats; only verified raster images
     # are inline. Everything else is downloaded with a sandbox and no MIME sniff.
     try:
         kind = validated_content_type(item.file_name, item.content_type, content)
-    except HTTPException:
+    except UnsupportedAttachment:
         kind = "application/octet-stream"
     disposition = "inline" if kind.startswith("image/") else "attachment"
     return Response(content=content, media_type=kind, headers={
@@ -88,8 +59,11 @@ async def upload_attachment(
     if len(content) > cfg.ATTACHMENT_MAX_BYTES:
         raise HTTPException(status_code=413, detail="attachment exceeds size limit")
 
-    file_name = _safe_filename(x_file_name)
-    content_type = validated_content_type(file_name, x_content_type, content)
+    file_name = safe_filename(x_file_name)
+    try:
+        content_type = validated_content_type(file_name, x_content_type, content)
+    except UnsupportedAttachment as exc:
+        raise HTTPException(415, detail=str(exc)) from None
 
     try:
         item = await AttachmentService().create(

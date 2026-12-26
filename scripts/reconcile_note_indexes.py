@@ -32,7 +32,7 @@ def budget(note, pipelines):
 
 
 async def reconcile(args):
-    counts = Counter(scanned=0, queued=0, tokens=0)
+    counts = Counter(scanned=0, queued=0, tokens=0, missing=0, unpublished=0, inFlight=0)
     cursor = args.after_note_id
     while counts['scanned'] < args.max_notes:
         async with AsyncSessionLocal.begin() as s:
@@ -106,6 +106,8 @@ async def reconcile(args):
                     ):
                         counts['incompleteSectionVectors'] += 1
                         required.add('sections')
+                counts['unpublished'] += len(required)
+                counts['inFlight'] += len(active)
                 missing = sorted(required - active)
                 estimate = budget(note, missing)
                 if args.apply and counts['tokens'] + estimate > args.max_embedding_tokens:
@@ -124,7 +126,14 @@ async def reconcile(args):
                 f.write(cursor)
         if counts['paused']:
             break
-    return dict(counts)
+    return {**counts, "complete": (not args.after_note_id and not counts['paused']
+                                  and counts['scanned'] < args.max_notes)}
+
+
+def ready_for_cutover(result):
+    # A target already queued is not missing, but may still be unreadable.
+    return result['complete'] and not any(result.get(k, 0) for k in
+        ('missing', 'unpublished', 'inFlight', 'stale', 'unknown', 'paused'))
 
 
 async def main():
@@ -136,15 +145,21 @@ async def main():
     p.add_argument('--max-notes', type=int)
     p.add_argument('--max-embedding-tokens', type=int)
     p.add_argument('--apply', action='store_true')
+    p.add_argument('--verify-all', action='store_true', help='read all owners from the start, fail on unpublished targets')
     args = p.parse_args()
+    if args.verify_all and (args.user_id or args.apply or args.after_note_id or args.max_notes or args.cursor_file):
+        p.error('verify-all requires a full read-only scan without a cursor, owner or note limit')
     if args.apply and (not args.user_id or not args.cursor_file or not args.max_notes
                        or args.max_embedding_tokens is None or args.max_embedding_tokens < 0):
         p.error('apply requires owner, cursor file and explicit non-negative budgets')
     if not 1 <= args.batch_size <= 100 or (args.max_notes is not None and args.max_notes <= 0):
         p.error('batch size 1..100 and positive max notes required')
-    args.max_notes = args.max_notes or 10000
+    args.max_notes = sys.maxsize if args.verify_all else (args.max_notes or 10000)
     try:
-        print(json.dumps(await reconcile(args)))
+        report = await reconcile(args)
+        print(json.dumps(report))
+        if args.verify_all and not ready_for_cutover(report):
+            raise SystemExit(2)
     finally:
         await engine.dispose()
 

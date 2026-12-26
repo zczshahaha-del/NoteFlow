@@ -101,6 +101,28 @@ class KnowledgeBackupTest(unittest.IsolatedAsyncioTestCase):
         async with self.sessions() as s:
             self.assertEqual(await s.scalar(select(func.count()).select_from(Note).where(Note.user_id=='other')),0)
 
+    async def test_import_and_upload_reject_mismatched_image_before_writing(self):
+        from app.routers import attachments
+        await self.seed()
+        app = FastAPI()
+        app.include_router(routes.router, prefix="/api")
+        app.include_router(attachments.router, prefix="/api")
+        archive = (await service.export_knowledge("owner")).model_dump(mode="json")
+        item = archive["attachments"][0]
+        item.update(fileName="report.png", contentType="image/png", data=base64.b64encode(b"plain").decode(),
+                    sha256=hashlib.sha256(b"plain").hexdigest())
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            headers = self.headers("other")
+            uploaded = await client.post("/api/attachments", content=b"plain", headers={
+                **headers, "X-File-Name": "report.png", "X-Content-Type": "image/png",
+                "Content-Type": "application/octet-stream"})
+            imported = await client.post("/api/knowledge-backup/import", json=archive,
+                                         headers={**headers, "X-Import-Id": "invalid-image"})
+            self.assertEqual([uploaded.status_code, imported.status_code], [415, 415])
+        async with self.sessions() as db:
+            self.assertIsNone(await db.scalar(select(NoteAttachment).filter_by(user_id="other")))
+            self.assertIsNone(await db.scalar(select(Note).filter_by(user_id="other")))
+
     async def test_missing_attachment_refuses_incomplete_export(self):
         item=await self.seed();await self.service.storage.delete(item.storage_key)
         with self.assertRaises(FileNotFoundError):await service.export_knowledge('owner')

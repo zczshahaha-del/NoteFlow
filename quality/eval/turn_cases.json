@@ -1,0 +1,32 @@
+{
+  "description": "按仓库中既有的问答、生成、修改、重试与记忆场景改写。正文和编号用占位内容。proposal 是离线替身的返回，用于检查规划约束、权限与故障恢复。",
+  "cases": [
+    {"id":"ask-only","question":"我笔记里提到哪些持久化方式？","mode":"ask_notes",
+      "route":"note_search","memory":false,"source":"knowledge_base"},
+    {"id":"selection","question":"就用这段话说说原理。","page":{"contextScope":"selection","selectedText":"示例段落","currentNoteId":"page"},
+      "proposal":{"primary_intent":"general_chat","context_sources":["current_note","user_memory"]},
+      "route":"general_chat","memory":true,"source":"selected_text"},
+    {"id":"profile","question":"我现在多大了？","proposal":{"primary_intent":"general_chat","intent_parameters":{"requires_personal_data":true}},
+      "route":"memory_manage","memory":true,"source":"user_memory"},
+    {"id":"opt-out","question":"记住我喜欢用水彩。","memoryEnabled":false,
+      "proposal":{"primary_intent":"memory","intent_parameters":{"memory_action":"write"}},"route":"memory_manage","memory":false},
+    {"id":"no-topic","question":"帮我生成一篇笔记。","proposal":{"primary_intent":"note_create"},"route":"clarify","missing":"topic"},
+    {"id":"no-current","question":"改一下这篇的标题。","proposal":{"primary_intent":"note_edit","intent_parameters":{"instruction":"修改标题"}},
+      "route":"clarify","missing":"target_note"},
+    {"id":"new-draft","question":"帮我整理一篇 Go 语言的学习笔记。","proposal":{"primary_intent":"note_create","intent_parameters":{"topic":"Go 语言"}},
+      "route":"note_draft_create","memory":true},
+    {"id":"draft","question":"把这份草稿改短一点。","page":{"boundDraftId":"draft"},
+      "proposal":{"primary_intent":"draft_revise","intent_parameters":{"instruction":"精简正文"}},"route":"note_draft_continue","memory":true},
+    {"id":"retry-draft","question":"重新生成之前的笔记。","retryAnswerOnly":true,
+      "proposal":{"primary_intent":"note_create","intent_parameters":{"topic":"Go 语言"}},"route":"blocked","memory":false},
+    {"id":"retry-memory","question":"再记一下我喜欢简洁的回答。","retryAnswerOnly":true,
+      "proposal":{"primary_intent":"memory","intent_parameters":{"memory_action":"write"}},"route":"blocked","memory":false},
+    {"id":"retry-edit","question":"再改一下这个标题。","retryAnswerOnly":true,"page":{"currentNoteId":"page"},
+      "proposal":{"primary_intent":"note_edit","intent_parameters":{"instruction":"修改标题"}},"route":"blocked","memory":false},
+    {"id":"retry-reply","question":"再解释一遍缓存失效的原因。","retryAnswerOnly":true,
+      "proposal":{"primary_intent":"general_chat"},"route":"general_chat","memory":true},
+    {"id":"bad-format","question":"给这个概念举个例子。","memoryEnabled":false,"fault":"repair",
+      "proposal":{"primary_intent":"general_chat"},"route":"general_chat","memory":false},
+    {"id":"timeout","question":"接着刚才的话题解释。","fault":"timeout","route":"failed"}
+  ]
+}

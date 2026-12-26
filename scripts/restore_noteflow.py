@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from backup_integrity import check_archive, inventory, query, verify_tree
+from backup_integrity import check_archive, inventory, pg_command, query, verify_tree
 import hashlib
 import json
 import re
@@ -60,14 +60,14 @@ def restore_database(
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
     if create:
         subprocess.run(
-            ["docker", "exec", container, "createdb", "-U", user, target_database],
+            pg_command(container) + ["createdb", "-U", user, target_database],
             cwd=ROOT, check=True, capture_output=True,
         )
     if query(container, user, target_database, "SELECT count(*) FROM pg_class WHERE relnamespace='public'::regnamespace") != "0":
         raise ValueError("target database is not empty")
     dump = (backup_dir / "noteflow-postgres.dump").read_bytes()
     subprocess.run(
-        ["docker", "exec", "-i", container, "pg_restore", "-U", user, "-d", target_database, "--no-owner", "--single-transaction", "--exit-on-error"],
+        pg_command(container, stdin=True) + ["pg_restore", "-U", user, "-d", target_database, "--no-owner", "--single-transaction", "--exit-on-error"],
         cwd=ROOT, input=dump, check=True, capture_output=True,
     )
 

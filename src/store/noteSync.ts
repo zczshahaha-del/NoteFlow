@@ -23,6 +23,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
   const ownOfflineFallbacks = new Map<string, OfflineNoteEdit>();
   const noteCreationRequests = new Map<string, object>();
   let workspaceLoadRequest: object | null = null;
+  let partialCatalog: { userId: string; baseline: KnowledgeBaseSnapshot } | null = null;
   const workspaceOperations = new Map<string, { nodeId: string; deletedIds: Set<string>; run: () => Promise<void>; busy: boolean }>();
 
   function runWorkspaceOperation<T>(id: string, nodeId: string, label: string, operation: (active: () => boolean, retrying: boolean) => Promise<T>, success?: (value: T) => void, deletedIds = new Set<string>()) {
@@ -136,6 +137,8 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
   let localStateCheckpoint: { userId: string; snapshot: KnowledgeBaseSnapshot } | null = null;
   function persistLocalCurrentState() {
     const state = useAppStore.getState();
+    // Partial trees must never compact the edit journal or overwrite offline data.
+    if (partialCatalog?.userId === state.hydratedUserId) return;
     if (state.hydratedUserId) {
       const snapshot = snapshotFromState(state);
       if (saveLocalSnapshot(state.hydratedUserId, snapshot, new Set(localNoteEdits.keys()))) {
@@ -298,6 +301,10 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           noteHasPendingWrites(current, noteId)) return;
       if (note.content === content && note.contentHash === node.contentHash &&
           note.updatedAt === node.updatedAt && note.indexStatus === node.indexStatus) return;
+      if (partialCatalog?.userId === current.hydratedUserId) {
+        // A body fetched on demand is clean. Only later edits should win a refresh.
+        partialCatalog.baseline.fileContents[noteId] = note.content;
+      }
       useAppStore.setState({
         fileContents: { ...current.fileContents, [noteId]: note.content },
         treeData: replaceNoteRecordInTree(current.treeData, note),
@@ -492,7 +499,15 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
     const owner = useAppStore.getState().hydratedUserId;
     const request = ++trashRequest;
     if (!owner) return;
-    const page = await notePage("trash", cursor);
+    let page;
+    try {
+      page = await notePage("trash", cursor, "current");
+    } catch (error) {
+      if (request !== trashRequest || owner !== get().hydratedUserId) return;
+      if (!cursor || !(error instanceof NoteVersionConflictError)) throw error;
+      cursor = undefined;
+      page = await notePage("trash", undefined, "current");
+    }
     if (request !== trashRequest || owner !== useAppStore.getState().hydratedUserId) return;
     useAppStore.setState(state => {
       const notes = new Map((cursor ? state.deletedNotes : []).map(n => [n.id, n]));
@@ -507,13 +522,24 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
   async function loadStructuredWorkspace(userId: string, preferredSelectedFileId?: string | null) {
     const request = {};
     workspaceLoadRequest = request;
-    const started = snapshotFromState(useAppStore.getState());
+    let started = snapshotFromState(useAppStore.getState());
     const ownsRequest = () => workspaceLoadRequest === request && useAppStore.getState().hydratedUserId === userId;
     useAppStore.getState().setWorkspaceLoading(true);
     useAppStore.getState().setWorkspaceError(null);
 
     try {
-      let { categories, notes } = await loadCatalog(ownsRequest);
+      let { categories, notes } = await loadCatalog(ownsRequest, (folders, first) => {
+        // Existing cached workspaces are already interactive. Preserve them until
+        // the entire replacement is verified, including on a 409 retry.
+        if (!ownsRequest() || started.treeData.length || get().treeData.length || !first.length) return;
+        const initial = buildTreeFromRecords(folders, first);
+        initial.selectedFileId = preferredSelectedFileId && findFileById(initial.treeData, preferredSelectedFileId)
+          ? preferredSelectedFileId : null;
+        started = { ...initial, fileContents: { ...initial.fileContents } };
+        partialCatalog = { userId, baseline: started };
+        get().replaceSnapshot(initial);
+        if (initial.selectedFileId) void readOpenedNote(initial.selectedFileId);
+      });
       if (!ownsRequest()) return;
 
       if (categories.length === 0 && notes.length === 0) {
@@ -531,6 +557,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       }
 
       if (!ownsRequest()) return;
+      partialCatalog = null;
       if (categories.length > 0 || notes.length > 0) {
         const current = snapshotFromState(useAppStore.getState());
         const snapshot = mergeWorkspaceRefresh(buildTreeFromRecords(categories, notes), started, current, userId);
@@ -580,6 +607,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
       noteSavesInFlight.clear();
       workspaceOperations.clear();
       workspaceLoadRequest = null;
+      partialCatalog = null;
       noteCreationRequests.clear();
       noteOpenRequests.clear();
       localNoteEdits.clear();

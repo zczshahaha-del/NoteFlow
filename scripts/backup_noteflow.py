@@ -4,7 +4,7 @@ import argparse
 import os
 import tempfile
 import uuid
-from backup_integrity import inventory, verify_tree
+from backup_integrity import inventory, pg_command, verify_tree
 import hashlib
 import json
 import subprocess
@@ -65,7 +65,7 @@ def create_backup(output_dir: Path, *, container, database, user, attachment_roo
 def _write(output_dir, container, database, user, attachment_root, memory_engine, hindsight_container, info):
     dump_path = output_dir / "noteflow-postgres.dump"
     dump = _run(
-        ["docker", "exec", container, "pg_dump", "-U", user, "-d", database, "-Fc", "--no-owner"],
+        pg_command(container) + ["pg_dump", "-U", user, "-d", database, "-Fc", "--no-owner"],
         binary=True,
     )
     dump_path.write_bytes(dump.stdout)

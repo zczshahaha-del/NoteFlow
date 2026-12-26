@@ -12,6 +12,10 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DeploymentTest(unittest.TestCase):
+    def test_frontend_build_matches_development_node(self):
+        node = (ROOT / ".nvmrc").read_text().strip()
+        self.assertIn(f"FROM node:{node}-alpine AS build", (ROOT / "Dockerfile").read_text())
+
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)

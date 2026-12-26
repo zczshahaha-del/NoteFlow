@@ -1,17 +1,12 @@
 """Explicit operator repair. Never imported by ordinary read/write endpoints."""
-import hashlib
 from dataclasses import dataclass, asdict
 
 from sqlalchemy import select
 
-from app.models.db import Note, NoteVersion, NoteEditPreview
+from app.models.db import Note, NoteEditPreview
 from app.services.heading_numbers import markdown_headings, number_markdown_headings, _without_ordinal
 from app.services.markdown_index import index_note_now
-from app.utils import random_id
-
-
-def content_hash(content: str) -> str:
-    return hashlib.sha256(content.encode("utf-8")).hexdigest()
+from app.services.note_write import content_hash, replace_note_content
 
 
 def heading_only_fingerprint(content: str) -> str:
@@ -62,8 +57,8 @@ async def repair_heading_numbers(session, user_id: str, targets: dict[str, tuple
         for note, proposed, result in planned:
             if proposed == (note.content or ""):
                 continue
-            result.backup_version_id = random_id()
-            session.add(NoteVersion(id=result.backup_version_id, note_id=note.id, user_id=user_id, title=note.title, content=note.content or "", source="heading_number_repair", change_summary="一次性恢复可编辑的标题序号；正文与代码不变"))
-            note.content, note.index_status = proposed, "pending"
+            version = replace_note_content(session, note, proposed, source="heading_number_repair",
+                                           summary="一次性恢复可编辑的标题序号；正文与代码不变")
+            result.backup_version_id = version.id
             await index_note_now(session, note)
     return [asdict(result) for _, _, result in planned]

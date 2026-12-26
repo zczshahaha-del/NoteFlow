@@ -163,6 +163,39 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.run.status, len(self.jobs)), ("failed", 0))
         self.assertEqual(self.events[-1]["status"], "failed")
 
+    async def test_answer_only_without_parent_never_becomes_evidence(self):
+        from app.memory.chat_learning import memory_history_for_run
+        with patch.object(cfg, "MEMORY_ENGINE", "local"):
+            retry = await self.turn("重试的旧消息", retryAnswerOnly=True, memoryEnabled=True)
+            self.assertEqual(self.run.status, "completed")
+            self.assertEqual(len(self.jobs), 0)
+            await self.turn("新问题", sessionId=retry["sessionId"])
+            history = await memory_history_for_run(self.user.id, self.run.id)
+        self.assertEqual([row.text for row in history], [])
+
+    async def test_completed_without_text_cannot_learn(self):
+        from app.agent.contracts import RuntimeEvent
+        async def events(state, **kwargs):
+            yield RuntimeEvent(type="agent_session", runId=state["run_id"], sessionId=state["session_id"])
+            yield RuntimeEvent(type="agent_done", status="completed")
+        with patch.object(agent_turn, "stream_readonly_graph", events):
+            await self.turn()
+        self.assertEqual((self.run.status, len(self.jobs)), ("failed", 0))
+        self.assertEqual(self.events[-1]["status"], "failed")
+
+    async def test_late_text_after_terminal_cannot_extend_or_authorize_answer(self):
+        from app.agent.contracts import RuntimeEvent
+        async def events(state, **kwargs):
+            yield RuntimeEvent(type="agent_session", runId=state["run_id"], sessionId=state["session_id"])
+            yield RuntimeEvent.from_wire({"choices": [{"delta": {"content": "半段"}}]})
+            yield RuntimeEvent(type="agent_done", status="completed")
+            yield RuntimeEvent.from_wire({"choices": [{"delta": {"content": "迟到"}}]})
+        with patch.object(agent_turn, "stream_readonly_graph", events):
+            await self.turn()
+        self.assertEqual((self.run.status, self.run.output_text, len(self.jobs)), ("failed", "半段", 0))
+        self.assertNotIn("迟到", json.dumps(self.events, ensure_ascii=False))
+        self.assertEqual([e["status"] for e in self.events if e.get("type") == "agent_done"], ["failed"])
+
     async def session_api(self):
         from fastapi import FastAPI
         from app.routers import chat_sessions

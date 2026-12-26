@@ -39,3 +39,19 @@ class BackupIntegrity(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         check_archive(root, [obj])
+
+    def test_release_gate_distinguishes_enqueued_from_published(self):
+        from reconcile_note_indexes import ready_for_cutover
+        good = dict(complete=True, scanned=6, missing=0, unpublished=0, inFlight=0, failed=1)
+        self.assertTrue(ready_for_cutover(good))  # historical failure superseded by current publication
+        for change in (dict(complete=False), dict(unpublished=1), dict(inFlight=1),
+                       dict(stale=1), dict(missing=1), dict(unknown=1), dict(paused=1)):
+            self.assertFalse(ready_for_cutover({**good, **change}))
+
+    def test_local_drill_never_silently_switches_docker_to_host(self):
+        from backup_integrity import pg_command
+        from unittest.mock import patch
+        self.assertEqual(pg_command("pg", stdin=True), ["docker", "exec", "-i", "pg"])
+        with patch.dict("os.environ", PGHOST="another-host", NOTEFLOW_RUN_DB_TESTS="1"):
+            with self.assertRaises(ValueError):
+                pg_command(None)

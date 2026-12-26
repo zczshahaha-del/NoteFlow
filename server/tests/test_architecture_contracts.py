@@ -54,6 +54,10 @@ class ArchitectureContractTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_user_id("")
 
+    def test_backup_does_not_import_route_handlers(self):
+        service = Path(__file__).resolve().parents[1] / "app/services/knowledge_backup.py"
+        self.assertNotIn("app.routers", service.read_text())
+
     def test_migrated_routers_do_not_embed_sql_queries(self) -> None:
         router_root = Path(__file__).resolve().parents[1] / "app" / "routers"
         for name in ("agent.py", "ai.py", "attachments.py", "drafts.py", "edits.py", "memories.py", "notes.py"):

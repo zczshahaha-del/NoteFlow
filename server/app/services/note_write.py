@@ -86,24 +86,37 @@ def check_note_version(note: Note, expected_hash: str | None, expected_time: str
         })
 
 
-async def apply_note_changes(session: AsyncSession, user_id: str, note_id: str, changes: NoteChanges) -> Note:
-    if changes.category_provided:
-        await lock_directory(session, user_id)
-    repository = NoteRepository(session)
-    note = await repository.get(user_id, note_id, include_deleted=True, for_update=True)
+async def lock_writable_note(session: AsyncSession, user_id: str, note_id: str) -> Note:
+    note = await NoteRepository(session).get(user_id, note_id, include_deleted=True, for_update=True)
     if note is None:
         raise NoteWriteError("note_missing", "note not found")
     if note.deleted_at is not None:
         raise NoteWriteError("note_deleted", "note is deleted")
-    if changes.category_provided and changes.category_id and await repository.get_category(user_id, changes.category_id) is None:
+    return note
+
+
+def replace_note_content(session: AsyncSession, note: Note, content: str, *, source: str,
+                         summary: str | None, index_status: str = "pending") -> NoteVersion:
+    """Snapshot the locked predecessor. The caller owns indexing, receipts and commit."""
+    version = make_note_version(note, source, summary)
+    session.add(version)
+    note.content = content
+    note.index_status = index_status
+    return version
+
+
+async def apply_note_changes(session: AsyncSession, user_id: str, note_id: str, changes: NoteChanges) -> Note:
+    if changes.category_provided:
+        await lock_directory(session, user_id)
+    note = await lock_writable_note(session, user_id, note_id)
+    if changes.category_provided and changes.category_id and await NoteRepository(session).get_category(user_id, changes.category_id) is None:
         raise NoteWriteError("category_missing", "category not found")
 
     check_note_version(note, changes.expected_content_hash, changes.expected_updated_at)
     content_changed = changes.content is not None and changes.content != (note.content or "")
     if content_changed:
-        session.add(make_note_version(note, changes.source, changes.change_summary))
-        note.content = changes.content or ""
-        note.index_status = changes.index_status or "pending"
+        replace_note_content(session, note, changes.content or "", source=changes.source,
+                             summary=changes.change_summary, index_status=changes.index_status or "pending")
 
     if changes.title is not None:
         note.title = clean_note_title(changes.title)

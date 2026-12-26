@@ -15,6 +15,7 @@ from app.config import cfg
 from app.database import AsyncSessionLocal
 from app.services.directory import lock_directory, visible_parents
 from app.models.db import User, NoteCategory, Note, NoteVersion, NoteAttachment, IntegrationOutbox
+from app.services.attachment_policy import safe_filename, validated_content_type
 from app.services.attachment_service import cleanup_intent
 from app.services.object_storage import build_object_storage
 from app.utils import random_id
@@ -194,13 +195,12 @@ async def export_knowledge(user_id: str, *, volumes=False, markdown=False, note_
 
 
 def decode_attachments(backup: KnowledgeBackup):
-    from app.routers.attachments import validated_content_type, _safe_filename
     decoded = {}
     for row in backup.attachments:
         content = base64.b64decode(row.data, validate=True)
         if not content or len(content) > cfg.ATTACHMENT_MAX_BYTES or hashlib.sha256(content).hexdigest() != row.sha256:
             raise ValueError('附件内容或校验和不正确')
-        validated_content_type(_safe_filename(row.fileName), row.contentType, content)
+        validated_content_type(safe_filename(row.fileName), row.contentType, content)
         decoded[row.id] = content
     return decoded
 
@@ -212,7 +212,6 @@ def remap_attachment_links(content: str, mapping: dict[str, str]) -> str:
 
 
 async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: str) -> dict:
-    from app.routers.attachments import _safe_filename, validated_content_type
     decoded = decode_attachments(backup)  # Entire archive validates before writes.
     digest = hashlib.sha256(backup.model_dump_json().encode()).hexdigest()
     receipt_key = f'knowledge-import:{user_id}:{request_id}'
@@ -280,8 +279,8 @@ async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: st
                 content=remap_attachment_links(r.content, attachment_ids), source=r.source, change_summary=r.changeSummary, created_at=r.createdAt))
         for r in backup.attachments:
             new_id, key, _ = objects[r.id]
-            content_type = validated_content_type(_safe_filename(r.fileName), r.contentType, decoded[r.id])
-            session.add(NoteAttachment(id=new_id, user_id=user_id, note_id=note_ids.get(r.noteId), file_name=_safe_filename(r.fileName),
+            content_type = validated_content_type(safe_filename(r.fileName), r.contentType, decoded[r.id])
+            session.add(NoteAttachment(id=new_id, user_id=user_id, note_id=note_ids.get(r.noteId), file_name=safe_filename(r.fileName),
                 content_type=content_type, size=len(decoded[r.id]), sha256=r.sha256, storage_key=key, created_at=r.createdAt))
         for r in backup.notes:
             if r.deletedAt: continue

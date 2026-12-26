@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -9,15 +8,19 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from app.database import AsyncSessionLocal
+from app.config import cfg
+from app.services.ai_budget import preview_request
+from app.services.note_write import (
+    NoteWriteError, check_note_version, content_hash, lock_writable_note, replace_note_content,
+)
 from app.services.agent_checkpoints import settle_linked_checkpoints
-from app.deps import CurrentUser, get_current_user
+from app.deps import CurrentUser, get_current_user, redis_rate_limit
 from app.models.db import (
     Note,
     NoteEditPreview,
     NoteEditPreviewRevision,
     NoteIndexJob,
     NoteSection,
-    NoteVersion,
 )
 from app.repositories.edits import EditRepository
 from app.repositories.index_jobs import IndexJobRepository
@@ -67,7 +70,7 @@ class QuickSelectionPayload(BaseModel):
 
 
 @router.post("/note-selection-rewrite")
-async def rewrite_selection(payload: QuickSelectionPayload, user: CurrentUser = Depends(get_current_user)):
+async def rewrite_selection(payload: QuickSelectionPayload, user: CurrentUser = Depends(redis_rate_limit("ai-edit", cfg.AI_RATE_LIMIT))):
     # The live editor owns the position snapshot, including unsaved text and
     # repeated phrases. This endpoint generates text only: it cannot write notes
     # or create durable previews. Adoption uses the editor's undo transaction.
@@ -75,22 +78,22 @@ async def rewrite_selection(payload: QuickSelectionPayload, user: CurrentUser = 
         raise HTTPException(status_code=400, detail="请先选中要修改的文字。")
     async with AsyncSessionLocal() as session:
         note = await _get_note(session, user.id, payload.noteId)
-        memory_context = await MemoryContextService().context(
-            user_id=user.id, requested=payload.memoryEnabled, query=payload.instruction,
-            scopes=["note_editing"], memory_types=["writing_style", "preference", "constraint"],
-        )
-        instruction = payload.instruction.strip() or "润色选中文字：保留原意，改善表达，不扩写，不添加事实。"
-        try:
-            if payload.currentDraft is None:
-                result = await generate_edit_preview(note_title=note.title, target_type="selection",
-                    target_content=payload.selectedMarkdown, instruction=instruction, memory_context=memory_context)
-            else:
-                result = await revise_edit_preview(note_title=note.title, target_type="selection",
-                    original_content=payload.selectedMarkdown, current_preview=payload.currentDraft,
-                    instruction=instruction, memory_context=memory_context)
-        except EditGenerationError as error:
-            raise HTTPException(status_code=502, detail=str(error)) from error
-        return {"newContent": result.new_content}
+    memory_context = await MemoryContextService().context(
+        user_id=user.id, requested=payload.memoryEnabled, query=payload.instruction,
+        scopes=["note_editing"], memory_types=["writing_style", "preference", "constraint"],
+    )
+    instruction = payload.instruction.strip() or "润色选中文字：保留原意，改善表达，不扩写，不添加事实。"
+    try:
+        if payload.currentDraft is None:
+            result = await generate_edit_preview(note_title=note.title, target_type="selection",
+                target_content=payload.selectedMarkdown, instruction=instruction, memory_context=memory_context)
+        else:
+            result = await revise_edit_preview(note_title=note.title, target_type="selection",
+                original_content=payload.selectedMarkdown, current_preview=payload.currentDraft,
+                instruction=instruction, memory_context=memory_context)
+    except EditGenerationError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    return {"newContent": result.new_content}
 
 
 class UpdatePreviewContentPayload(BaseModel):
@@ -114,7 +117,7 @@ def _note_out(note: Note) -> dict:
         "summary": note.summary,
         "tags": note.tags or [],
         "content": note.content or "",
-        "contentHash": hashlib.sha256((note.content or "").encode("utf-8")).hexdigest(),
+        "contentHash": content_hash(note.content),
         "isPinned": note.is_pinned,
         "isFavorite": note.is_favorite,
         "indexStatus": note.index_status,
@@ -598,18 +601,6 @@ async def _resolve_target(
     raise HTTPException(status_code=400, detail="请选中要修改的文字，或明确说明要修改哪一节、是否修改整篇笔记。")
 
 
-def _make_version(note: Note, preview: NoteEditPreview) -> NoteVersion:
-    return NoteVersion(
-        id=random_id(),
-        note_id=note.id,
-        user_id=note.user_id,
-        title=note.title,
-        content=note.content or "",
-        change_summary=f"AI 修改预览应用：{preview.instruction[:160]}",
-        source="ai_edit",
-    )
-
-
 def _replace_once(full_text: str, old: str, new: str) -> str:
     if not old:
         return full_text
@@ -645,13 +636,28 @@ def _apply_preview_content(note: Note, preview: NoteEditPreview) -> str:
 @router.post("/note-edit-previews")
 async def create_edit_preview(
     payload: EditPreviewPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-edit", cfg.AI_RATE_LIMIT)),
 ):
     if not payload.instruction.strip():
         raise HTTPException(status_code=400, detail="instruction is required")
 
+    key = (payload.idempotencyKey or "").strip()
+    async with preview_request(user.id, key):
+        return await _create_preview(payload, user, key)
+
+
+async def _lock_source(session, user_id: str, source: Note):
+    current = await NoteRepository(session).get(user_id, source.id, for_update=True)
+    if current is None:
+        raise HTTPException(404, "note not found")
+    if (current.title, current.content, current.search_revision) != (
+        source.title, source.content, source.search_revision
+    ):
+        raise HTTPException(409, "生成期间原笔记已更新，请基于最新内容重新生成预览。")
+
+
+async def _create_preview(payload, user, idempotency_key):
     async with AsyncSessionLocal() as session:
-        idempotency_key = (payload.idempotencyKey or "").strip()
         if idempotency_key:
             existing = await EditRepository(session).get_by_idempotency_key(user.id, idempotency_key)
             if existing is not None:
@@ -663,36 +669,39 @@ async def create_edit_preview(
             note,
             payload,
         )
-        if target_type == "delete":
-            new_content = ""
-            change_summary = ["删除目标范围内容"]
-        else:
-            memory_context = await MemoryContextService().context(
-                user_id=user.id, requested=payload.memoryEnabled,
-                query=payload.instruction,
-                scopes=["note_editing", "note_generation", "learning"],
-                memory_types=["identity", "personal_info", "interest", "preference", "writing_style", "constraint", "workflow"],
-            )
-            offset = (note.content or "").find(old_content)
-            neighbors = target_label
-            if target_type != "note" and offset >= 0:
-                neighbors += "\n前文：\n" + (note.content or "")[max(0, offset - 1200):offset]
-                neighbors += "\n后文：\n" + (note.content or "")[offset + len(old_content):offset + len(old_content) + 1200]
-            try:
-                result = await generate_edit_preview(
-                    note_title=note.title,
-                    target_type=target_type,
-                    target_content=old_content,
-                    instruction=payload.instruction,
-                    neighbor_context=neighbors,
-                    keep_style=payload.keepStyle,
-                    memory_context=memory_context,
-                )
-            except EditGenerationError as error:
-                raise HTTPException(status_code=502, detail=str(error)) from error
-            new_content = result.new_content
-            change_summary = result.change_summary
 
+    if target_type == "delete":
+        new_content = ""
+        change_summary = ["删除目标范围内容"]
+    else:
+        memory_context = await MemoryContextService().context(
+            user_id=user.id, requested=payload.memoryEnabled,
+            query=payload.instruction,
+            scopes=["note_editing", "note_generation", "learning"],
+            memory_types=["identity", "personal_info", "interest", "preference", "writing_style", "constraint", "workflow"],
+        )
+        offset = (note.content or "").find(old_content)
+        neighbors = target_label
+        if target_type != "note" and offset >= 0:
+            neighbors += "\n前文：\n" + (note.content or "")[max(0, offset - 1200):offset]
+            neighbors += "\n后文：\n" + (note.content or "")[offset + len(old_content):offset + len(old_content) + 1200]
+        try:
+            result = await generate_edit_preview(
+                note_title=note.title,
+                target_type=target_type,
+                target_content=old_content,
+                instruction=payload.instruction,
+                neighbor_context=neighbors,
+                keep_style=payload.keepStyle,
+                memory_context=memory_context,
+            )
+        except EditGenerationError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from error
+        new_content = result.new_content
+        change_summary = result.change_summary
+
+    async with AsyncSessionLocal() as session:
+        await _lock_source(session, user.id, note)
         preview = NoteEditPreview(
             id=random_id(),
             user_id=user.id,
@@ -706,7 +715,7 @@ async def create_edit_preview(
             status="preview",
             idempotency_key=idempotency_key or None,
             runtime="database",
-            source_content_hash=hashlib.sha256((note.content or "").encode()).hexdigest(),
+            source_content_hash=content_hash(note.content),
         )
         session.add(preview)
         session.add(_make_edit_revision(preview, source="generated"))
@@ -799,7 +808,7 @@ async def restore_edit_preview_revision(
 async def revise_preview(
     edit_id: str,
     payload: RevisePreviewPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-edit", cfg.AI_RATE_LIMIT)),
 ):
     if not payload.instruction.strip():
         raise HTTPException(status_code=400, detail="instruction is required")
@@ -824,27 +833,29 @@ async def revise_preview(
             raise HTTPException(status_code=409, detail=f"这次要求涉及{target}，当前修改稿已保留。请先应用或放弃当前修改，再从正文选择新的范围。")
         expected_updated_at = preview.updated_at
         original_content = _resolve_selected_content(note.content or "", preview.old_content or "")
-        memory_context = await MemoryContextService().context(
-            user_id=user.id, requested=payload.memoryEnabled,
-            query=payload.instruction,
-            scopes=["note_editing", "note_generation", "learning"],
-            memory_types=["identity", "personal_info", "interest", "preference", "writing_style", "constraint", "workflow"],
+
+    memory_context = await MemoryContextService().context(
+        user_id=user.id, requested=payload.memoryEnabled,
+        query=payload.instruction,
+        scopes=["note_editing", "note_generation", "learning"],
+        memory_types=["identity", "personal_info", "interest", "preference", "writing_style", "constraint", "workflow"],
+    )
+    try:
+        result = await revise_edit_preview(
+            note_title=note.title,
+            target_type=preview.target_type,
+            original_content=original_content,
+            current_preview=preview.new_content,
+            instruction=payload.instruction,
+            memory_context=memory_context,
         )
-        try:
-            result = await revise_edit_preview(
-                note_title=note.title,
-                target_type=preview.target_type,
-                original_content=original_content,
-                current_preview=preview.new_content,
-                instruction=payload.instruction,
-                memory_context=memory_context,
-            )
-        except EditGenerationError as error:
-            raise HTTPException(status_code=502, detail=str(error)) from error
-        # The model runs outside a row lock. Re-read and lock before publishing
-        # so a manual edit, restore, cancellation or another AI result wins over
-        # an older in-flight generation rather than being silently overwritten.
-        await session.refresh(preview, with_for_update=True)
+    except EditGenerationError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+
+    async with AsyncSessionLocal() as session:
+        # Keep the same lock order as apply: preview before note.
+        preview = await _get_preview(session, user.id, edit_id, for_update=True)
+        await _lock_source(session, user.id, note)
         if preview.status != "preview":
             raise HTTPException(status_code=409, detail="edit preview is not active")
         if preview.updated_at != expected_updated_at:
@@ -886,19 +897,16 @@ async def apply_preview(
             }
         if preview.status != "preview":
             raise HTTPException(status_code=409, detail="edit preview is not active")
-        note = await NoteRepository(session).get(user.id, preview.note_id, for_update=True)
-        if note is None:
-            raise HTTPException(status_code=404, detail="note not found")
-        current_hash = hashlib.sha256((note.content or "").encode()).hexdigest()
-        if preview.source_content_hash and current_hash != preview.source_content_hash:
-            raise HTTPException(
-                status_code=409,
-                detail="笔记已在预览生成后发生变化，请重新生成修改预览。",
-            )
-        session.add(_make_version(note, preview))
-        note.content = _apply_preview_content(note, preview)
-        preview.applied_content_hash = hashlib.sha256((note.content or "").encode()).hexdigest()
-        note.index_status = "pending"
+        try:
+            note = await lock_writable_note(session, user.id, preview.note_id)
+            check_note_version(note, preview.source_content_hash)
+        except NoteWriteError as error:
+            if error.code in {"note_missing", "note_deleted"}:
+                raise HTTPException(404, "note not found") from error
+            raise HTTPException(409, "笔记已在预览生成后发生变化，请重新生成修改预览。") from error
+        replace_note_content(session, note, _apply_preview_content(note, preview), source="ai_edit",
+                             summary=f"AI 修改预览应用：{preview.instruction[:160]}")
+        preview.applied_content_hash = content_hash(note.content)
         job = await index_note_now(session, note)
         preview.status = "applied"
         preview.applied_at = datetime.utcnow()

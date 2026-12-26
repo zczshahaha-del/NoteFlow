@@ -9,6 +9,8 @@ from typing import AsyncIterator
 
 import httpx
 
+from app.services.ai_budget import provider_attempt
+
 from app.services.prompt_templates import render_prompt
 from app.services.runtime_errors import IncompleteStream
 from app.config import cfg
@@ -172,7 +174,7 @@ async def _stream_deepseek(body: dict) -> AsyncIterator[dict]:
     retry_delays = [1.5, 3.0, 6.0]
     last_error = ""
     for attempt in range(len(retry_delays) + 1):
-        async with httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
+        async with provider_attempt(body), httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
             async with client.stream(
                 "POST",
                 f"{cfg.DEEPSEEK_BASE_URL}/chat/completions",
@@ -333,7 +335,7 @@ async def complete_chat(
             return cached
 
         started = asyncio.get_running_loop().time()
-        async with httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
+        async with provider_attempt(body), httpx.AsyncClient(timeout=httpx.Timeout(60.0)) as client:
             resp = await client.post(
                 f"{cfg.DEEPSEEK_BASE_URL}/chat/completions",
                 headers={"Authorization": f"Bearer {cfg.DEEPSEEK_API_KEY}"},

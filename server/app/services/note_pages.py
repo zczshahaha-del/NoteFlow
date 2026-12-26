@@ -1,4 +1,4 @@
-"""Signed keyset cursors. First/last pages compare complete directory snapshots."""
+"""Signed keyset cursors with transactional versions and a legacy digest fallback."""
 import base64
 import hashlib
 import hmac
@@ -35,14 +35,23 @@ def decode(binding, token):
     return keys, snapshot
 
 
-async def page(repo, owner, scope, limit, cursor, include_content, note_out, category_out):
+async def page(repo, owner, scope, limit, cursor, include_content, note_out, category_out, catalog_version=None):
     binding = [owner, scope, limit, include_content]
+    if catalog_version is not None:
+        binding.append("catalog-v2")
     after, original = decode(binding, cursor) if cursor else (None, None)
+    version = original
+    if catalog_version is not None:
+        version = await repo.catalog_version(owner)
+        # The category read, all page cursors and this page must share a revision.
+        # Trash has no categories and can start from the current revision.
+        if (version is None or (original and original != version)
+                or (catalog_version != version and not (scope == "trash" and catalog_version == "current"))):
+            raise SnapshotChanged()
     rows = await repo.list(owner, scope=scope, after=after, limit=limit + 1, include_content=include_content)
     more = len(rows) > limit
     rows = rows[:limit]
-    version = original
-    if not cursor or not more:
+    if catalog_version is None and (not cursor or not more):
         catalog = rows if not cursor and not more else await repo.list(owner, scope=scope, include_content=False)
         categories = await repo.list_categories(owner) if scope == "active" else []
         parents, _ = visible_parents(categories)

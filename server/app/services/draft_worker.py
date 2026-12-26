@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from sqlalchemy import select, text
 
+from app.services.ai_budget import ai_account
 from app.observability.context import log_failure
 from app.services.prompt_templates import render_prompt
 from app.config import cfg
@@ -409,7 +410,8 @@ async def _run_claim(draft_id: str, section_id: str, generation_key: str | None 
                 return
         link = await draft_run_link(draft.user_id, draft_id, sessions=AsyncSessionLocal)
         try:
-            content = await _generate_section(draft, section, link=link)
+            with ai_account(draft.user_id):
+                content = await _generate_section(draft, section, link=link)
             error_text = ""
         except Exception as error:
             log_failure(logger, "draft_generation_failed", draft_id=draft_id, section_id=section_id)

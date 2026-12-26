@@ -247,6 +247,7 @@ async def architecture_snapshot(*, processes=1, reserve=10):
     async with AsyncSessionLocal() as s:
         stats = dict((await s.execute(text("""
             SELECT current_setting('max_connections')::int AS capacity,
+                pg_database_size(current_database()) AS database_bytes,
                 current_setting('superuser_reserved_connections')::int AS reserved,
                 (SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend') AS clients,
                 (SELECT count(*) FROM integration_outbox WHERE status='dead') AS dead,

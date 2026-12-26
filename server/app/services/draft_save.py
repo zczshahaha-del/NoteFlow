@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 
 from app.database import AsyncSessionLocal
 from app.services.directory import lock_directory
-from app.models.db import Note, NoteDraft, NoteDraftSection, NoteIndexJob, NoteVersion
+from app.models.db import Note, NoteDraft, NoteDraftSection, NoteIndexJob
+from app.services.note_write import make_note_version
 from app.repositories.drafts import DraftRepository
 from app.repositories.index_jobs import IndexJobRepository
 from app.repositories.notes import NoteRepository
@@ -81,10 +82,7 @@ async def save_confirmed_draft(
         )
         session.add(note)
         await session.flush()
-        session.add(NoteVersion(
-            id=random_id(), note_id=note.id, user_id=user_id, title=note.title, content=content,
-            change_summary="AI 草稿保存为正式笔记", source="draft_save",
-        ))
+        session.add(make_note_version(note, "draft_save", "AI 草稿保存为正式笔记"))
         job = await index_note_now(session, note)
         draft.status = "saved"
         draft.saved_note_id = note.id

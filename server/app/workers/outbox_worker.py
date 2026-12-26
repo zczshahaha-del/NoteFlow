@@ -8,6 +8,7 @@ import os
 import socket
 import uuid
 
+from app.services.ai_budget import ai_account
 from app.config import cfg
 from app.database import AsyncSessionLocal
 from app.observability.context import structured_log, trace_scope
@@ -62,7 +63,8 @@ async def _process_one() -> bool:
     with trace_scope(trace_id=item.trace_id or "", worker=_worker_id):
         task = asyncio.create_task(_heartbeat(item))
         try:
-            await _dispatch(item)
+            with ai_account(item.user_id):
+                await _dispatch(item)
             record_metric("outbox", "dispatch")
         except Exception as exc:
             async with AsyncSessionLocal.begin() as session:

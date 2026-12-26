@@ -7,7 +7,8 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from app.database import AsyncSessionLocal
-from app.deps import CurrentUser, get_current_user
+from app.config import cfg
+from app.deps import CurrentUser, get_current_user, redis_rate_limit
 from app.services.directory import lock_directory, visible_parents
 from app.models.db import Note, NoteCategory, NoteIndexJob, NoteSection, NoteVersion
 from app.repositories.index_jobs import IndexJobRepository
@@ -15,7 +16,7 @@ from app.repositories.notes import NoteRepository
 from app.services.markdown_index import index_note_now
 from app.services.note_write import (
     NoteChanges, NoteWriteError, apply_note_changes, check_note_version, clean_note_title as _clean_title,
-    content_hash as _content_hash, make_note_version as _make_version,
+    content_hash as _content_hash, lock_writable_note, replace_note_content,
 )
 from app.services.note_library import (
     build_note_context,
@@ -268,10 +269,14 @@ async def list_categories(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
-        categories = await NoteRepository(session).list_categories(user.id, include_deleted=includeDeleted)
+        if session.bind.dialect.name == "postgresql":
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        repo = NoteRepository(session)
+        version = await repo.catalog_version(user.id)
+        categories = await repo.list_categories(user.id, include_deleted=includeDeleted)
         parents, preview = visible_parents(categories)
         return {"categories": [{**_category_out(c), "parentId": parents[c.id]} for c in categories],
-                "repairPreview": preview}
+                "repairPreview": preview, "catalogVersion": version}
 
 
 @router.post("/categories")
@@ -350,16 +355,17 @@ async def list_notes(
     scope: Literal["active", "trash"] | None = None,
     limit: int | None = None,
     cursor: str | None = None,
+    catalogVersion: str | None = None,
 ):
     async with AsyncSessionLocal() as session:
-        if scope is not None or limit is not None or cursor is not None:
+        if scope is not None or limit is not None or cursor is not None or catalogVersion is not None:
             from app.services.note_pages import page, SnapshotChanged
             if (limit is not None and not 1 <= limit <= 500) or includeDeleted:
                 raise HTTPException(400, "invalid page options")
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             try:
                 return await page(NoteRepository(session), user.id, scope or "active", limit or 200,
-                                  cursor, includeContent, _note_out, _category_out)
+                                  cursor, includeContent, _note_out, _category_out, catalogVersion)
             except ValueError:
                 raise HTTPException(400, "invalid cursor")
             except SnapshotChanged:
@@ -424,7 +430,7 @@ def _rag_eval_case_from_payload(payload: RagEvalCasePayload, index: int) -> RagE
 @router.post("/notes/rag-eval")
 async def evaluate_rag(
     payload: RagEvalPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     cases = [
         _rag_eval_case_from_payload(item, index)
@@ -451,7 +457,7 @@ async def evaluate_rag(
 @router.post("/notes/rag-eval/auto")
 async def evaluate_rag_auto(
     payload: RagEvalAutoPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     async with AsyncSessionLocal() as session:
         cases = await build_auto_rag_eval_cases(
@@ -688,18 +694,19 @@ async def restore_note_version(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
-        note = await _get_note(session, user.id, note_id, for_update=True)
         try:
+            note = await lock_writable_note(session, user.id, note_id)
             check_note_version(note, payload.expectedContentHash)
         except NoteWriteError as error:
+            if error.code in {"note_missing", "note_deleted"}:
+                raise HTTPException(404, "note not found") from error
             raise HTTPException(status_code=409, detail=error.detail) from error
         version = await NoteRepository(session).get_version(user.id, note_id, version_id)
         if version is None:
             raise HTTPException(status_code=404, detail="version not found")
 
-        session.add(_make_version(note, "restore", f"restore version {version.id}"))
+        replace_note_content(session, note, version.content, source="restore", summary=f"restore version {version.id}")
         note.title = version.title
-        note.content = version.content
         await index_note_now(session, note)
         return {"note": await _commit_note(session, note)}
 
@@ -708,7 +715,7 @@ async def restore_note_version(
 async def reindex_note(
     note_id: str,
     payload: Optional[ReindexPayload] = None,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     async with AsyncSessionLocal() as session:
         note = await _get_note(session, user.id, note_id, for_update=True)
@@ -778,7 +785,7 @@ async def list_index_jobs(
 @router.post("/rag-v2/reindex")
 async def reindex_rag_v2(
     payload: RagV2ReindexPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     from app.rag.pipeline.indexer import enqueue_rag_rebuild
     from app.services.index_worker import notify_index_worker
