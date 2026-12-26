@@ -16,6 +16,10 @@ from app.config import cfg
 from app.database import AsyncSessionLocal, engine
 from app.models.db import NoteDraft, NoteDraftSection
 from app.services.ai import ERR_RATE_LIMITED, complete_chat
+from app.services.runtime_errors import (
+    DRAFT_FAILURE, DRAFT_FORMAT_ERROR, DRAFT_LIMIT, DRAFT_QUEUE_ERROR, DRAFT_RETRY,
+    IncompleteStream, public_draft_config,
+)
 from app.services.ai_application import AIApplicationService
 from app.services.draft_trace import DraftRunLink, draft_run_link, draft_stage
 from app.services.prompts import NoteGenerateRequest, build_note_generate_prompt
@@ -48,7 +52,7 @@ def _persist_job_config(draft: NoteDraft, job: dict) -> None:
         **job,
         "attempts": dict(job.get("attempts") or {}),
     }
-    draft.draft_config = config
+    draft.draft_config = public_draft_config(config)
 
 
 def notify_draft_worker() -> None:
@@ -296,7 +300,7 @@ async def _claim_one() -> tuple[str, str, str | None] | None:
                 if exhausted:
                     draft.status = "failed"
                     job["status"] = "failed"
-                    job["error"] = f"{exhausted[0].title} 连续生成失败，可点击继续重试"
+                    job["error"] = DRAFT_RETRY
                     job["updatedAt"] = _now().isoformat()
                     _persist_job_config(draft, job)
                     return None
@@ -307,7 +311,7 @@ async def _claim_one() -> tuple[str, str, str | None] | None:
                     return draft.id, "", None
                 draft.status = "failed"
                 job["status"] = "failed"
-                job["error"] = "生成队列状态异常，请点击继续重试。"
+                job["error"] = DRAFT_QUEUE_ERROR
                 job["updatedAt"] = _now().isoformat()
                 _persist_job_config(draft, job)
                 return None
@@ -415,7 +419,12 @@ async def _run_claim(draft_id: str, section_id: str, generation_key: str | None 
         except Exception as error:
             log_failure(logger, "draft_generation_failed", draft_id=draft_id, section_id=section_id)
             content = ""
-            error_text = str(error)[:1000]
+            # Never persist arbitrary exception text, including short upstream echoes.
+            error_text = DRAFT_FAILURE
+            if isinstance(error, IncompleteStream):
+                error_text = str(error)
+            elif error.args == (ERR_RATE_LIMITED,) or getattr(error, "status_code", None) == 429:
+                error_text = DRAFT_LIMIT
     except asyncio.CancelledError:
         await _mark_claim_cancelled(draft_id, section_id)
         raise
@@ -455,7 +464,7 @@ async def _run_claim(draft_id: str, section_id: str, generation_key: str | None 
                     except ValueError as error:
                         trace["errorType"] = type(error).__name__
                         section.status = "failed"
-                        job["error"] = str(error)
+                        job["error"] = DRAFT_FORMAT_ERROR
                     else:
                         section.content = numbered
                         section.status = "generated"
@@ -463,7 +472,7 @@ async def _run_claim(draft_id: str, section_id: str, generation_key: str | None 
                 else:
                     trace["errorType"] = "GenerationFailed"
                     section.status = "failed"
-                    job["error"] = error_text or "本节生成失败"
+                    job["error"] = error_text or DRAFT_FAILURE
                 job["updatedAt"] = _now().isoformat()
                 _persist_job_config(draft, job)
 

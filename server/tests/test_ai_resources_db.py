@@ -1,5 +1,6 @@
 """Use an isolated migrated PostgreSQL database. No real model calls."""
 import asyncio
+from contextlib import nullcontext
 import os
 from types import SimpleNamespace
 import unittest
@@ -119,7 +120,7 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(cfg, "DEEPSEEK_API_KEY", "offline"))
         self.enterContext(patch.object(cfg, "AI_CACHE_ENABLED", False))
         self.enterContext(patch.object(MemoryContextService, "enabled", AsyncMock(return_value=False)))
-        for reasons in [("length", "length"), ("stop", "length"), ("stop", "stop")]:
+        for reasons in [("length", "length"), ("stop", "length"), ("stop", "stop"), ("error",)]:
             with self.subTest(reasons=reasons):
                 uid, did, sid = self.user.id, uuid4().hex, uuid4().hex
                 async with S.begin() as db:
@@ -133,6 +134,8 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
                 def respond(request):
                     reason = reasons[len(calls)]
                     calls.append(reason)
+                    if reason == "error":
+                        return httpx.Response(400, text="PRIVATE_MODEL_ECHO")
                     text = "正文未完" if reason == "length" else "完整正文"
                     return httpx.Response(200, json={"choices": [
                         {"finish_reason": reason, "message": {"content": text}}
@@ -140,10 +143,22 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
 
                 with patch.object(ai.httpx, "AsyncClient",
                                   lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
-                    await draft_worker._run_claim(did, sid, "claim")
+                    with self.assertLogs(draft_worker.logger, level="ERROR") if "error" in reasons else nullcontext() as log:
+                        await draft_worker._run_claim(did, sid, "claim")
                 async with S() as db:
                     saved = await db.get(NoteDraftSection, sid)
-                    if "length" in reasons:
+                    if "error" in reasons:
+                        from app.routers import drafts
+                        row = await db.get(NoteDraft, did)
+                        raw = row.draft_config
+                        response = await drafts.get_draft(did, self.user)
+                        self.assertEqual((saved.status, saved.content), ("failed", "已有可用正文"))
+                        self.assertNotIn("PRIVATE_MODEL_ECHO", str((raw, response, log.output)))
+                        self.assertTrue(raw["generationJob"]["error"])
+                        row.draft_config = {"generationJob": {"error": "PRIVATE_MODEL_ECHO"}}
+                        await db.commit()
+                        self.assertNotIn("PRIVATE_MODEL_ECHO", str(await drafts.get_draft(did, self.user)))
+                    elif "length" in reasons:
                         self.assertEqual((saved.status, saved.content), ("failed", "已有可用正文"))
                         self.assertIn("长度上限", (await db.get(NoteDraft, did)).draft_config["generationJob"]["error"])
                     else:

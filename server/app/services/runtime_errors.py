@@ -15,6 +15,26 @@ class IncompleteStream(ValueError):
             super().__init__("模型未返回完整内容，请重试。")
 
 
+DRAFT_FAILURE = "本节生成失败，请稍后重试。"
+DRAFT_RETRY = "章节连续生成失败，可点击继续重试。"
+DRAFT_QUEUE_ERROR = "生成队列状态异常，请点击继续重试。"
+DRAFT_FORMAT_ERROR = "无法整理本节标题，请检查大纲后重试。"
+DRAFT_LIMIT = "AI 请求受限，请稍后重试。"
+_DRAFT_MESSAGES = (
+    DRAFT_FAILURE, DRAFT_RETRY, DRAFT_QUEUE_ERROR, DRAFT_FORMAT_ERROR, DRAFT_LIMIT,
+    str(IncompleteStream()), str(IncompleteStream("length")),
+)
+
+
+def public_draft_config(config: dict | None) -> dict:
+    """Older jobs could contain upstream response bodies. Never echo them."""
+    result = dict(config or {})
+    job = result.get("generationJob")
+    if isinstance(job, dict) and "error" in job and job["error"] not in ("", *_DRAFT_MESSAGES):
+        result["generationJob"] = {**job, "error": DRAFT_FAILURE}
+    return result
+
+
 def public_error_message(exc: Exception) -> str:
     raw = str(exc).strip()
     lowered = raw.lower()
