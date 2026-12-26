@@ -376,7 +376,7 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((event["retrievalStatus"], history["retrievalStatus"]), ("index_pending",)*2)
         self.assertEqual(ready["retrievalStatus"], "matched")
         self.assertEqual(len(self.requests), 1)
-        await notes.update_note(note_id, notes.NoteUpdatePayload(content="商品 PIONEER318"), self.user)
+        await notes.update_note(note_id, notes.NoteUpdatePayload(content="商品 PIONEER318", expectedContentHash=notes._content_hash("商品 MARIGOLD783")), self.user)
         answer, updated, _ = await ask("PIONEER318")
         self.assertIn("索引", answer)
         self.assertEqual(updated["retrievalStatus"], "index_pending")

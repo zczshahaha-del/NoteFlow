@@ -144,6 +144,22 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
         restored = await notes.restore_note(row["note"]["id"], self.user)
         self.assertIsNone(restored["note"]["categoryId"])
 
+    async def test_body_requires_a_version_but_metadata_does_not(self):
+        original = (await notes.create_note(notes.NotePayload(title="示例", content="A"), self.user))["note"]
+        async def save(**fields):
+            return (await notes.update_note(original["id"], notes.NoteUpdatePayload(**fields), self.user))["note"]
+
+        current = await save(content="B", expectedContentHash=original["contentHash"])
+        for base in ({}, {"expectedContentHash": "", "expectedUpdatedAt": ""}, {"expectedContentHash": original["contentHash"]}):
+            with self.subTest(base=base):
+                with self.assertRaises(HTTPException) as error:
+                    await save(content="C", title="不可写入", **base)
+                self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual((await save(tags=["标签"]))["content"], "B")
+        latest = await save(title="改名")
+        self.assertEqual(latest["contentHash"], current["contentHash"])
+        self.assertEqual((await save(content="", expectedUpdatedAt=latest["updatedAt"]))["content"], "")
+
     async def test_create_replay_lost_response_and_concurrency(self):
         from app.models.db import NoteIndexJob
         for explicit in (None, uuid4().hex):
@@ -155,7 +171,7 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
             async with S() as db:
                 jobs = list(await db.scalars(select(NoteIndexJob).filter_by(note_id=note_id)))
                 self.assertEqual(len(jobs), 2)
-            await notes.update_note(note_id, notes.NoteUpdatePayload(title="Y", content="B"), self.user)
+            await notes.update_note(note_id, notes.NoteUpdatePayload(title="Y", content="B", expectedContentHash=first["note"]["contentHash"]), self.user)
             replay = (await create())["note"]
             self.assertEqual(replay["content"], "B")
             self.assertEqual(replay["creationContentHash"], first["note"]["contentHash"])

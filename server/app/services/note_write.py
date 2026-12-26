@@ -112,6 +112,11 @@ async def apply_note_changes(session: AsyncSession, user_id: str, note_id: str, 
     if changes.category_provided and changes.category_id and await NoteRepository(session).get_category(user_id, changes.category_id) is None:
         raise NoteWriteError("category_missing", "category not found")
 
+    if changes.content is not None and not (changes.expected_content_hash or changes.expected_updated_at):
+        raise NoteWriteError("version_required", {
+            "code": "NOTE_VERSION_REQUIRED",
+            "message": "保存正文需要原版本，请先保留本地修改并重新读取笔记。",
+        })
     check_note_version(note, changes.expected_content_hash, changes.expected_updated_at)
     content_changed = changes.content is not None and changes.content != (note.content or "")
     if content_changed:

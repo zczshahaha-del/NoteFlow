@@ -65,7 +65,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_restore_indexed_version(self):
         await self.create()
         await self.drain()
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
         async with S() as s:
             version = await s.scalar(select(NoteVersion.id).where(NoteVersion.note_id == self.key, NoteVersion.content == A))
@@ -74,7 +74,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_return_to_cancelled_version(self):
         await self.create()
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
         with self.assertRaises(HTTPException) as error:
             await self.save(content=A, expectedContentHash=content_hash(A))
@@ -124,9 +124,9 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         job_id = await index_worker._claim_one()
         claim, note = await index_worker._load_claim(job_id)
         prepared = await index_worker._prepare_index(note, rag=True)
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
-        await self.save(content=A)
+        await self.save(content=A, expectedContentHash=content_hash(B))
         await self.check_result()
         await index_worker._publish_index(claim, note, prepared)
         async with S() as s:
@@ -138,7 +138,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         async with S.begin() as s:
             for row in await s.scalars(select(NoteIndexJob).filter_by(note_id=self.key)):
                 row.status = "failed"
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
         await self.save(content=A, expectedContentHash=content_hash(B))
         await self.check_result()
@@ -178,7 +178,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
             await self.drain()
             self.assertTrue(any("MINT" in text for text in texts))
             provider.side_effect = TimeoutError()
-            await self.save(content=B)
+            await self.save(content=B, expectedContentHash=content_hash(A))
             await self.drain()
             async with S() as s:
                 self.assertTrue(await s.scalar(select(RagEmbedding.id).filter_by(note_id=self.key, status="failed")))

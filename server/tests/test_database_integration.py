@@ -784,7 +784,7 @@ class DatabaseIntegrationTest(unittest.TestCase):
                         await session.get(NoteIndexJob, original, with_for_update={"nowait": True})
                     new_body = "## 测试\n\n新正文"
                     await asyncio.wait_for(
-                        update_note(note_id, NoteUpdatePayload(content=new_body), owner), 5,
+                        update_note(note_id, NoteUpdatePayload(content=new_body, expectedContentHash=content_hash(note.content)), owner), 5,
                     )
                     release.set()
                     self.assertTrue(await worker_task)
@@ -816,7 +816,7 @@ class DatabaseIntegrationTest(unittest.TestCase):
                     self.assertNotIn("旧正文", joined)
 
                 failing_body = "## 测试\n\n等待索引的新版本"
-                await update_note(note_id, NoteUpdatePayload(content=failing_body), owner)
+                await update_note(note_id, NoteUpdatePayload(content=failing_body, expectedContentHash=content_hash(new_body)), owner)
                 async with AsyncSessionLocal() as session, session.begin():
                     fresh = await session.scalar(
                         select(NoteIndexJob).where(
