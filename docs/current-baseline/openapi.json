@@ -297,8 +297,23 @@
       },
       "AuthResponse": {
         "properties": {
+          "noticeSent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Noticesent"
+          },
           "sessionExpiresAt": {
             "title": "Sessionexpiresat",
+            "type": "string"
+          },
+          "sessionId": {
+            "title": "Sessionid",
             "type": "string"
           },
           "user": {
@@ -307,7 +322,8 @@
         },
         "required": [
           "user",
-          "sessionExpiresAt"
+          "sessionExpiresAt",
+          "sessionId"
         ],
         "title": "AuthResponse",
         "type": "object"
@@ -376,6 +392,29 @@
           }
         },
         "title": "CategoryPayload",
+        "type": "object"
+      },
+      "ChangeEmailConfirm": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "oldCode": {
+            "title": "Oldcode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "email",
+          "code",
+          "oldCode"
+        ],
+        "title": "ChangeEmailConfirm",
         "type": "object"
       },
       "ChatSessionCreatePayload": {
@@ -1096,6 +1135,17 @@
             "default": true,
             "title": "Ok",
             "type": "boolean"
+          },
+          "oldDevelopmentCode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Olddevelopmentcode"
           }
         },
         "required": [
@@ -1147,6 +1197,19 @@
           }
         },
         "title": "KnowledgeBaseSnapshot",
+        "type": "object"
+      },
+      "LogoutRequest": {
+        "properties": {
+          "sessionId": {
+            "title": "Sessionid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessionId"
+        ],
+        "title": "LogoutRequest",
         "type": "object"
       },
       "MemoryExtractPayload": {
@@ -4199,7 +4262,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/EmailCodeConfirm"
+                "$ref": "#/components/schemas/ChangeEmailConfirm"
               }
             }
           },
@@ -4860,6 +4923,23 @@
     "/api/auth/logout": {
       "post": {
         "operationId": "logout_api_auth_logout_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/LogoutRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Target"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {

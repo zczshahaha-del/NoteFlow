@@ -1,3 +1,4 @@
+import { listOfflineNoteEdits } from "../services/offlineQueue";
 import type { KnowledgeBaseSnapshot } from "../services/knowledgeBase";
 import type { FileNode } from "../types";
 import { findFileById } from "../workspaceTree";
@@ -248,4 +249,15 @@ export function saveLocalSnapshot(
     } catch {}
   }
   return contentsSaved && treeSaved && selectionSaved;
+}
+
+/** Never erase a journal or queued edit, even from another tab. */
+export async function clearSyncedNotes(userId: string) {
+  const offline = typeof indexedDB !== "undefined" && (await listOfflineNoteEdits(userId)).length > 0;
+  const journal = Object.keys(localStorage).some(key =>
+    key.startsWith(draftPrefix(userId)) || key.startsWith(scopedDraftPrefix(userId)));
+  if (offline || journal) throw new Error("还有未同步的笔记，请在各标签页同步后再清除。");
+  for (const suffix of ["file-contents", "tree-data", "selected-file-id"]) {
+    localStorage.removeItem(userStorageKey(userId, suffix));
+  }
 }

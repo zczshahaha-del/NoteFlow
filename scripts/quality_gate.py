@@ -29,6 +29,7 @@ class GateCommand:
 CORE_STORE_COMMANDS = [
     GateCommand("core", "chat-stop-and-retry", ["npm", "run", "test:chat-retry"]),
     GateCommand("core", "draft-lifecycle", ["npm", "run", "test:draft-lifecycle"]),
+    GateCommand("core", "logout", ["node", "scripts/logout-test.mjs"]),
     GateCommand("core", "backup-volumes", ["node", "scripts/backup-volumes-test.mjs"]),
     GateCommand("core", "workspace-retry", ["node", "scripts/workspace-operation-test.mjs"]),
     GateCommand("core", "note-version-safety", ["node", "--test", "scripts/note-version-safety-test.mjs"]),

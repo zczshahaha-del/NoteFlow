@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { create } from "zustand";
 import { findFileById, initialWorkspaceTree } from "../workspaceTree";
 import { reconcilePersistedNoteRecord } from "./tree";
-import { loadLocalSnapshot, loadPendingNoteEdits } from "./persistence";
+import { clearSyncedNotes, loadLocalSnapshot, loadPendingNoteEdits } from "./persistence";
 import { prepareNoteJournal } from "./noteJournalScope";
 import type { AppState, InternalAppState } from "./workspaceTypes";
 import { createNoteSync } from "./noteSync";
@@ -15,6 +15,7 @@ export { reconcilePersistedNoteRecord };
 export { generateId } from "./workspaceHelpers";
 
 let abortCurrent: () => void;
+export let lockLocalWorkspace: () => void;
 let sync: ReturnType<typeof createNoteSync>;
 export const syncKnowledgeBeforeBackup = () => sync.syncKnowledgeBeforeBackup();
 export const loadTrash = (cursor?: string) => sync.loadTrash(cursor);
@@ -26,6 +27,15 @@ export const useAppStore = create<InternalAppState>((set, get, api) => {
   const draft = createDraftActions(useAppStore, sync);
   const chat = createChatSessionActions(useAppStore, sync);
   abortCurrent = chat.abortCurrent;
+  lockLocalWorkspace = () => {
+    const state = get();
+    if (!state.hydratedUserId) return;
+    preview.retainedEditPreviewDrafts.set(state.hydratedUserId,
+      Object.fromEntries(Object.entries(state.editPreviewDrafts).filter(([, draft]) => draft.status !== "saved")));
+    abortCurrent();
+    sync.reset();
+    set(api.getInitialState(), true);
+  };
   const { localNoteEdits, noteSaveState } = sync;
   return {
     ...sync.actions,
@@ -112,6 +122,7 @@ export const useAppStore = create<InternalAppState>((set, get, api) => {
       });
       void get().refreshChatSessions()
         .then(async () => {
+          if (get().hydratedUserId !== userId) return;
           const latestSession = get().chatSessions[0];
           if (latestSession) {
             await get().switchChatSession(latestSession.id);
@@ -287,4 +298,16 @@ export function AppProvider({
 
 export function useAppState(): AppState {
   return useAppStore();
+}
+
+export async function clearSyncedNotesForLogout() {
+  const state = useAppStore.getState();
+  const userId = state.hydratedUserId;
+  if (!userId) throw new Error("请等工作区加载完成。");
+  await syncKnowledgeBeforeBackup();
+  await state.flushAllEditPreviewDrafts();
+  if (useAppStore.getState().hydratedUserId !== userId || sync.localNoteEdits.size) {
+    throw new Error("笔记或账号已发生变化，请重新检查。");
+  }
+  await clearSyncedNotes(userId);
 }

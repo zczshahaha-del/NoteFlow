@@ -17,7 +17,7 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { loadTrash, syncKnowledgeBeforeBackup } from "../store";
+import { clearSyncedNotesForLogout, loadTrash, syncKnowledgeBeforeBackup } from "../store";
 import { exportKnowledgeBackup, exportMarkdown, importKnowledgeBackup, readVolumes, volumeFile, type Archive, type ImportSource } from "../services/knowledgeBackup";
 import { backupAsTree, parseKnowledgeBackup } from "../utils/knowledgeBackup";
 import { useWorkspaceSlice } from "../store/selectors";
@@ -90,6 +90,7 @@ export default function AccountMenu({
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailDraft, setEmailDraft] = useState("");
   const [emailCode, setEmailCode] = useState("");
+  const [oldCode, setOldCode] = useState("");
   const [emailCodeSent, setEmailCodeSent] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState("");
@@ -271,6 +272,7 @@ export default function AccountMenu({
     try {
       const result = await requestEmailChange(emailDraft.trim());
       setEmailCodeSent(true);
+      setOldCode(result.oldDevelopmentCode ?? "");
       setEmailMessage(result.message);
       if (result.developmentCode) {
         setEmailCode(result.developmentCode);
@@ -286,6 +288,7 @@ export default function AccountMenu({
   const toggleEmailForm = () => {
     setEmailDraft("");
     setEmailCode("");
+    setOldCode("");
     setEmailCodeSent(false);
     setEmailError("");
     setEmailMessage("");
@@ -297,13 +300,14 @@ export default function AccountMenu({
     setEmailMessage("");
     setEmailLoading(true);
     try {
-      const nextSession = await confirmEmailChange(emailDraft.trim(), emailCode.trim());
+      const nextSession = await confirmEmailChange(emailDraft.trim(), emailCode.trim(), oldCode.trim());
       onEmailChanged?.(nextSession);
       setEmailCodeSent(false);
       setEmailCode("");
       setEmailDraft("");
       setEmailOpen(false);
-      setEmailMessage("登录邮箱已更新");
+      setOldCode("");
+      setEmailMessage(nextSession.noticeSent === false ? "登录邮箱已更新，原邮箱通知未送达。" : "登录邮箱已更新");
       requestAnimationFrame(() => emailActionRef.current?.focus({ preventScroll: true }));
     } catch (error) {
       setEmailError(error instanceof Error ? error.message : "邮箱验证失败");
@@ -404,7 +408,7 @@ export default function AccountMenu({
                 </div>}
                 {settingsPage === "memory" && <>
                   <div className="nf-settings-line">
-                    <div><h3>长期记忆</h3><p>让 AI 在之后的对话中参考记住的内容。</p></div>
+                    <div><h3>长期记忆</h3><p>开启后可从对话中学习。关闭后停止学习和调用，已保存的记忆仍可单独删除。</p></div>
                     <button type="button" role="switch" className="nf-switch" onClick={() => void handleMemoryEnabledChange()}
                       disabled={memorySettingLoading} aria-checked={memoryEnabledState} aria-label="长期记忆"><span /></button>
                   </div>
@@ -426,7 +430,7 @@ export default function AccountMenu({
                   </div>
                   {emailOpen && <form className="nf-email-form" id={accountPanelId + "-email-form"} noValidate onSubmit={event => {
                     event.preventDefault();
-                    if (!emailLoading && canSubmitEmail && (!emailCodeSent || emailCode.length === 6)) {
+                    if (!emailLoading && canSubmitEmail && (!emailCodeSent || (emailCode.length === 6 && oldCode.length === 6))) {
                       void (emailCodeSent ? handleConfirmEmail() : handleRequestEmailCode());
                     }
                   }}>
@@ -434,6 +438,7 @@ export default function AccountMenu({
                     <div className="nf-email-controls">
                       <input ref={emailInputRef} id={accountPanelId + "-email"} type="email" autoComplete="email" required disabled={emailLoading}
                         value={emailDraft} onChange={event => {
+                          setOldCode("");
                           setEmailDraft(event.target.value);
                           setEmailCodeSent(false);
                           setEmailCode("");
@@ -445,11 +450,15 @@ export default function AccountMenu({
                       </button>}
                     </div>
                     {emailCodeSent && <div className="nf-email-verification">
-                      <label htmlFor={accountPanelId + "-code"}>邮箱验证码</label>
+                      <label htmlFor={accountPanelId + "-owner-code"}>原邮箱验证码</label>
+                      <input id={accountPanelId + "-owner-code"} className="nf-input" value={oldCode} disabled={emailLoading}
+                        onChange={event => setOldCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                        autoComplete="off" maxLength={6} inputMode="numeric" placeholder="原邮箱收到的 6 位验证码" />
+                      <label htmlFor={accountPanelId + "-code"}>新邮箱验证码</label>
                       <div className="nf-email-controls">
                         <input ref={emailCodeRef} id={accountPanelId + "-code"} value={emailCode} onChange={event => setEmailCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
                           disabled={emailLoading} inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="nf-input" placeholder="6 位验证码" />
-                        <button type="submit" className="nf-button nf-primary" disabled={emailLoading || emailCode.length !== 6}>
+                        <button type="submit" className="nf-button nf-primary" disabled={emailLoading || emailCode.length !== 6 || oldCode.length !== 6}>
                           {emailLoading ? "验证中…" : "确认更换"}
                         </button>
                       </div>
@@ -486,6 +495,18 @@ export default function AccountMenu({
                         第 {i+1} 卷
                       </button>))}</div>
                   </div>}
+                  <div className="nf-settings-line">
+                    <div><h3>共用设备</h3><p>清除本账号已同步的本机笔记副本并退出。未同步时会停止清除。</p></div>
+                    <button type="button" className="nf-button" disabled={dataBusy} onClick={async () => {
+                      setDataBusy(true);
+                      try {
+                        await clearSyncedNotesForLogout();
+                        if (dataOwner.current === userEmail) await onSignOut();
+                      } catch (error) {
+                        setExportStatus(error instanceof Error ? error.message : "未完成清除，请检查同步状态。");
+                      } finally { setDataBusy(false); }
+                    }}>清除并退出</button>
+                  </div>
                   {exportStatus && <p className="nf-notice" role="status">{exportStatus}</p>}
                   <button type="button" ref={trashButtonRef} className="nf-row nf-settings-trash-entry" onClick={() => setSettingsPage("trash")}><span>从回收站恢复</span><span className="nf-row-end">{trashCount || ""}<ChevronRight size={15} aria-hidden="true" /></span></button>
                 </>}

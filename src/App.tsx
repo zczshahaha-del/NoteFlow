@@ -102,7 +102,7 @@ export default function App() {
       : "";
   const draftWorkspaceKey =
     draftSeed.trim() || checkpointDraftSeed || activeDraftContext?.topic || "draft-workspace";
-  const { loading: authLoading, session, signIn, signInWithEmailCode, signUp, signOut, updateSession } = useAuthSession();
+  const { loading: authLoading, session, signIn, signInWithEmailCode, signUp, signOut, updateSession, logoutNotice, retryLogout } = useAuthSession();
   const layout = resolveWorkspaceLayout({ viewportWidth, libraryWidth: libraryWidth ?? 260,
     aiWidth: aiPanelWidth, libraryRequested: filePanelPinned && !focusedWorkspace,
     aiRequested: aiOpen && !focusedWorkspace, priority: panelPriority });
@@ -205,7 +205,12 @@ export default function App() {
   }
 
   if (!session) {
-    return <LoginPage onSignIn={signIn} onEmailCodeSignIn={signInWithEmailCode} onSignUp={signUp} />;
+    return <>
+      <LoginPage onSignIn={signIn} onEmailCodeSignIn={signInWithEmailCode} onSignUp={signUp} />
+      {logoutNotice && <div role="status" className="fixed inset-x-4 top-3 z-[150] mx-auto w-fit max-w-[90vw] rounded-xl bg-white px-4 py-3 text-sm text-jelly-text shadow-md">
+        {logoutNotice} <button className="underline" onClick={() => void retryLogout()}>重试退出</button>
+      </div>}
+    </>;
   }
 
   return (

@@ -199,12 +199,13 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
     },
 
     refreshChatSessions: async () => {
+      const owner = get().hydratedUserId;
       set({ chatSessionsLoading: true });
       try {
         const sessions = await listChatSessions(60);
-        set({ chatSessions: sessions });
+        if (get().hydratedUserId === owner) set({ chatSessions: sessions });
       } finally {
-        set({ chatSessionsLoading: false });
+        if (get().hydratedUserId === owner) set({ chatSessionsLoading: false });
       }
     },
 

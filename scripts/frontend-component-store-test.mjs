@@ -1164,9 +1164,15 @@ try {
   });
   await clickAccount(settingAction("发送验证码"));
   assert.equal(activeSettings().querySelector('input[autocomplete="one-time-code"]').value, "123456");
+  assert.equal(settingAction("确认更换").disabled, true);
+  const ownerProof = activeSettings().querySelector('input[id$="-owner-code"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(ownerProof, "654321");
+    ownerProof.dispatchEvent(new dom.window.Event("input", {bubbles:true}));
+  });
   await clickAccount(settingAction("确认更换"));
   assert.equal(changedSession.user.email, "new@example.com");
-  assert.ok(apiCalls.some(call => call.path.endsWith("/email-change/confirm") && call.payload.code === "123456" && call.payload.email === 'new@example.com'));
+  assert.ok(apiCalls.some(call => call.path.endsWith("/email-change/confirm") && call.payload.oldCode === "654321" && call.payload.code === "123456" && call.payload.email === 'new@example.com'));
   assert.equal(activeSettings().querySelector('input[type="email"]'), null);
   assert.doesNotMatch(activeSettings().textContent, /登录设备|有效会话/);
   assert.ok(!apiCalls.some(({ path }) => path.startsWith("/api/auth/sessions")));

@@ -1,13 +1,14 @@
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   loadCurrentSession,
   login,
   loginWithEmailCode,
-  logout,
+  logout, logoutKey, pendingLogout, retryLogout,
   register,
   type AuthSession,
 } from "../services/auth";
+import { lockLocalWorkspace } from "../store";
 import { sessionRejectedEvent } from "../services/api";
 
 const authSessionQueryKey = ["auth-session"] as const;
@@ -31,6 +32,7 @@ export function useAuthSession() {
   }, [queryClient]);
 
   const updateSession = useCallback((nextSession: AuthSession | null) => {
+    if (!nextSession) lockLocalWorkspace();
     void queryClient.cancelQueries({ queryKey: authSessionQueryKey });
     queryClient.setQueryData(authSessionQueryKey, nextSession);
   }, [queryClient]);
@@ -47,13 +49,48 @@ export function useAuthSession() {
     updateSession(await loginWithEmailCode(email, code));
   }, [updateSession]);
 
+  const [logoutNotice, setLogoutNotice] = useState("");
+  const retry = useCallback(async () => {
+    if (!pendingLogout()) return;
+    try {
+      await retryLogout();
+      if (!pendingLogout()) setLogoutNotice("");
+    } catch (error) {
+      setLogoutNotice(error instanceof Error ? error.message : "服务器退出尚未确认。");
+    }
+  }, []);
+
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key !== logoutKey) return;
+      if (event.newValue) {
+        updateSession(null);
+        queryClient.removeQueries({ queryKey: ["knowledge-base"] });
+        setLogoutNotice("此账号已在其他标签页退出。");
+      } else setLogoutNotice("");
+    };
+    window.addEventListener("storage", changed);
+    window.addEventListener("online", retry);
+    void retry();
+    return () => {
+      window.removeEventListener("storage", changed);
+      window.removeEventListener("online", retry);
+    };
+  }, [queryClient, retry, updateSession]);
+
   const signOut = useCallback(() => {
-    void logout();
+    const current = queryClient.getQueryData<AuthSession>(authSessionQueryKey);
+    if (!current) return;
+    const operation = logout(current);
     updateSession(null);
     queryClient.removeQueries({ queryKey: ["knowledge-base"] });
+    setLogoutNotice("已锁定本机，正在撤销登录…");
+    void operation.then(() => { if (!pendingLogout()) setLogoutNotice(""); })
+      .catch((error: Error) => setLogoutNotice(error.message));
   }, [queryClient, updateSession]);
 
   return {
+    logoutNotice, retryLogout: retry,
     loading: sessionQuery.isLoading,
     session: sessionQuery.data ?? null,
     signIn,

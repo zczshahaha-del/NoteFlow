@@ -17,6 +17,8 @@ export interface AuthUser {
 export interface AuthSession {
   user: AuthUser;
   sessionExpiresAt?: string;
+  sessionId?: string;
+  noticeSent?: boolean;
 }
 
 export class EmailCodeRequestError extends Error {
@@ -86,6 +88,7 @@ async function submitAuth(path: string, payload: AuthPayload | { email: string; 
   if (!response.ok) throw new Error(await readApiError(response));
   const session = await readApiJson<AuthSession & { token?: string }>(response);
   if (session.token) rememberLegacyTokenForMigration(session.token);
+  clearLogoutLock();
   cacheAuthSession(session);
   return session;
 }
@@ -121,11 +124,13 @@ export async function loginWithEmailCode(email: string, code: string): Promise<A
   });
   if (!response.ok) throw new Error(await readApiError(response));
   const session = await readApiJson<AuthSession>(response);
+  clearLogoutLock();
   cacheAuthSession(session);
   return session;
 }
 
 export async function requestEmailChange(email: string): Promise<{
+  oldDevelopmentCode?: string;
   message: string;
   developmentCode?: string;
 }> {
@@ -138,11 +143,11 @@ export async function requestEmailChange(email: string): Promise<{
   return readApiJson<{ message: string; developmentCode?: string }>(response);
 }
 
-export async function confirmEmailChange(email: string, code: string): Promise<AuthSession> {
+export async function confirmEmailChange(email: string, code: string, oldCode: string): Promise<AuthSession> {
   const response = await apiFetch("/api/auth/email-change/confirm", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, code }),
+    body: JSON.stringify({ email, code, oldCode }),
   });
   if (!response.ok) throw new Error(await readApiError(response));
   const session = await readApiJson<AuthSession>(response);
@@ -152,15 +157,17 @@ export async function confirmEmailChange(email: string, code: string): Promise<A
 
 export async function loadCurrentSession(signal?: AbortSignal): Promise<AuthSession | null> {
   try {
+    if (pendingLogout()) return null;
     const response = await apiFetch("/api/auth/me", { signal });
     signal?.throwIfAborted();
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) clearCachedAuthSession();
       return null;
     }
-    const data = await readApiJson<{ user: AuthUser }>(response);
+    const data = await readApiJson<AuthSession>(response);
     signal?.throwIfAborted();
-    const session = { user: data.user };
+    if (pendingLogout()) return null;
+    const session = { user: data.user, sessionId: data.sessionId };
     cacheAuthSession(session);
     return session;
   } catch (error) {
@@ -171,10 +178,45 @@ export async function loadCurrentSession(signal?: AbortSignal): Promise<AuthSess
   }
 }
 
-export async function logout(): Promise<void> {
+export const logoutKey = "noteflow:pending-logout";
+let inMemoryLock: string | null = null;
+
+export function pendingLogout(): string | null {
+  try { return localStorage.getItem(logoutKey) || inMemoryLock; }
+  catch { return inMemoryLock; }
+}
+
+function clearLogoutLock() {
+  inMemoryLock = null;
+  try { localStorage.removeItem(logoutKey); } catch {}
+}
+
+export async function retryLogout(): Promise<void> {
+  const id = pendingLogout();
+  if (!id) return;
+  if (id === "unknown") throw new Error("旧页面缺少会话信息。请重新登录后再退出。");
+  try {
+    const response = await publicApiFetch("/api/auth/logout", {
+      method: "POST", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({sessionId: id}), signal: AbortSignal.timeout(10000),
+    });
+    if (response.status === 409) throw new Error("会话已切换，无法确认原会话已撤销。");
+    if (!response.ok || !(await readApiJson<{ok: boolean}>(response)).ok) throw new Error();
+  } catch (error) {
+    if (pendingLogout() !== id) return;
+    if (error instanceof Error && error.message.startsWith("会话已切换")) throw error;
+    throw new Error("已在本机退出，服务器撤销尚未确认。联网后会重试。");
+  }
+  if (pendingLogout() === id) clearLogoutLock();
+}
+
+export async function logout(session: AuthSession): Promise<void> {
+  const id = session.sessionId || "unknown";
+  inMemoryLock = id;
+  try { localStorage.setItem(logoutKey, id); } catch {}
   clearLegacyToken();
   clearCachedAuthSession();
-  await publicApiFetch("/api/auth/logout", { method: "POST" }).catch(() => undefined);
+  return retryLogout();
 }
 
 export async function requestPasswordReset(email: string, signal?: AbortSignal): Promise<{
