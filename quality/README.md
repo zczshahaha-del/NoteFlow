@@ -64,3 +64,11 @@ npm run test:performance-baseline
 - 报告写入 `quality/reports/`，步骤 10～12、16～17 继续复用同一数据集做新旧对比。
 - 默认 RAG 门禁关闭外部 Embedding，以保证可重复且不产生调用费用；真实向量评测使用 `python3 scripts/run_rag_baseline.py --with-embeddings` 单独执行。
 - 性能报告是步骤 2 的 legacy 数量级基线，不是并发容量结论；正式压力测试在步骤 19 执行。
+
+## 对话意图和异常回归
+
+`quality/eval/turn_cases.json` 收录 14 个场景。问法按已有功能用例改写，包括笔记检索、选区、个人资料、草稿、记忆开关和重试。用固定模型输出或超时替身验证真实规划器对范围的约束、缺失信息追问和许可判定。只有已获使用授权且去掉个人信息的例子才可追加，不保存会话原文。离线通过不能用来推算真实模型的意图命中率。
+
+`PYTHONPATH=server python -m unittest server.tests.test_turn_policy` 可单独回放。隔离库中的 `test_chat_turn_db` 还验证回答、运行、历史证据与学习任务是否一致，`test_chat_reply_retry` 覆盖重试时拒绝写入。检索引用、索引关闭和过时资料撤回见 `test_note_index_revision` 及 `scripts/rehearse_release.py`。
+
+本次检查了 `server/app`、`scripts`、`server/tests`。正式对话使用规划图和只读图，草稿确认使用 `services/draft_save.py`，预览应用使用 `routers/edits.py`。写图包装 `agent/write_runtime.py` 的五个入口只在数据库集成测试找到直接调用。保留它们及其中断恢复测试，尚未核实已发布版本的待恢复线程或仓库外脚本。移除前需先完成这些核查。

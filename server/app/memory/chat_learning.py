@@ -8,6 +8,7 @@ from sqlalchemy import select
 
 from app.memory.policy import classify_memory_content
 from app.schemas.agent import AgentChatMessageIn
+from app.services.turn_policy import is_answer_retry
 from app.models.db import AgentRun, ChatMessage, UserSettings
 from app.providers.memory_registry import uses_legacy_index
 from app.repositories.outbox import OutboxRepository
@@ -20,7 +21,7 @@ def memory_context_allowed():
 
 
 async def enqueue_chat_learning(session, run):
-    if (run.metadata_json or {}).get("memoryEnabled") is False:
+    if (run.metadata_json or {}).get("memoryEnabled") is False or is_answer_retry(run.metadata_json or {}):
         return False
     content = run.input_text.strip()
     if not content or len(content) > 8000:
@@ -84,7 +85,8 @@ async def learn_legacy_chat(session, item):
     from app.memory.agent import save_memory_from_question
 
     run = await session.get(AgentRun, item.aggregate_id)
-    if not run or run.user_id != item.user_id or run.status != "completed" or (run.metadata_json or {}).get("memoryEnabled") is False:
+    if (not run or run.user_id != item.user_id or run.status != "completed"
+            or (run.metadata_json or {}).get("memoryEnabled") is False or is_answer_retry(run.metadata_json or {})):
         return
     history = await _history(session, run)
     await save_memory_from_question(

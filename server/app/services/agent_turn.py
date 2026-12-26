@@ -13,6 +13,7 @@ from app.memory.chat_learning import memory_history_for_run as _memory_history
 from app.rag.service import RagRequest, configured_rag_service
 from app.repositories.drafts import DraftRepository
 from app.repositories.notes import NoteRepository
+from app.services.turn_policy import AnswerTerminal, READ_ONLY_INTENTS, permits_learning, turn_permissions
 from app.services.ai import ChatMessage, ChatRequest, stream_chat
 from app.services.context_planner import ContextPlan
 from app.services.draft_trace import DraftRunLink, draft_stage
@@ -67,9 +68,7 @@ def _langgraph_response(
         sources: list[dict] = []
         context_mode: Optional[str] = None
         retrieval = {}
-        failed = False
-        error_message = ""
-        done_event = None
+        terminal = AnswerTerminal()
         with trace_scope(
             trace_id=run_state.get("trace_id") or "",
             session_id=session_id, run_id=run_id, node="langgraph",
@@ -90,10 +89,12 @@ def _langgraph_response(
                 ):
                     async for event in events:
                         data = event.to_wire()
+                        if not terminal.accept(event.type, data):
+                            continue
                         if event.type == "agent_session":
                             data.setdefault("intent", intent)
                             data["memoryEnabled"] = memory_enabled
-                        elif event.type == "choices" and not failed:
+                        elif event.type == "choices":
                             delta = _event_delta_text(data)
                             if delta and not answer_parts:
                                 from app.services.observability import record_metric
@@ -106,33 +107,25 @@ def _langgraph_response(
                             retrieval = {key: data[key] for key in ("retrievalStatus", "retrievalReasons") if key in data}
                             context_mode = data.get("contextMode")
                             sources = list(data.get("sources") or [])
-                        elif event.type == "agent_error":
-                            failed = True
-                            error_message = str(data.get("message") or "LangGraph failed")
-                        elif event.type == "agent_done":
-                            done_event = data
-                            continue
                         yield _sse_format(data)
             except Exception as exc:
-                failed = True
-                error_message = public_error_message(exc)
-                yield _sse_format(_agent_error_event(session_id, run_id, error_message))
+                terminal.error = public_error_message(exc)
+                yield _sse_format(_agent_error_event(session_id, run_id, terminal.error))
 
             answer = "".join(answer_parts).strip()
-            terminal = (done_event or {}).get("status")
-            if not failed and terminal not in {"completed", "cancelled"}:
-                failed = True
-                error_message = "回答未完成，请重试。"
-                yield _sse_format(_agent_error_event(session_id, run_id, error_message, "ai_stream_incomplete"))
-            status = "failed" if failed else terminal
+            status = terminal.status(answer)
+            if status == "failed" and not terminal.error:
+                terminal.error = "回答未完成，请重试。"
+                yield _sse_format(_agent_error_event(session_id, run_id, terminal.error, "ai_stream_incomplete"))
             committed = await _finish_agent_run(
                 user_id=user_id, session_id=session_id, run_id=run_id,
                 status=status, answer=answer,
                 context_mode=context_mode, sources=sources, message_metadata=retrieval,
-                error_message=error_message or None,
-                learn_from_chat=status == "completed" and memory_enabled and not payload.retryAnswerOnly,
+                error_message=terminal.error or None,
+                learn_from_chat=permits_learning(memory_enabled=memory_enabled, retry=payload.retryAnswerOnly,
+                                               status=status, answer=answer),
             )
-            yield _sse_format({**(done_event or _agent_done_event(session_id, run_id)), "status": status if committed else "cancelled"})
+            yield _sse_format({**(terminal.done or _agent_done_event(session_id, run_id)), "status": status if committed else "cancelled"})
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -1331,9 +1324,8 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
     context_plan = _context_plan_from_turn_plan(turn_plan)
     force_note_answer = ContextSource.KNOWLEDGE_BASE in turn_plan.context_sources
     intent = context_plan.primary_intent
-    blocked_retry = payload.retryAnswerOnly and intent not in {"general_chat", "note_search", "note_context_qa"}
-    requested = payload.memoryEnabled and payload.mode != "ask_notes" and not force_note_answer
-    memory_enabled = not blocked_retry and await _effective_memory_enabled(user.id, requested)
+    permissions = turn_permissions(payload, intent, knowledge_scope=force_note_answer)
+    memory_enabled = permissions.request_memory and await _effective_memory_enabled(user.id, True)
     await _update_agent_run_intent(
         user_id=user.id,
         run_id=run_id,
@@ -1343,7 +1335,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
     )
     # A retry may produce an answer, but must never replay a writing or memory
     # operation, even if the planner changes its classification on this attempt.
-    if blocked_retry:
+    if permissions.blocked_retry:
         return _terminal_turn_response(
             user_id=user.id,
             run_state=run_state,
@@ -1386,7 +1378,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
                     answer="还不能确定用哪篇笔记。请给出完整标题，或者打开那篇笔记后说「根据当前笔记整理一篇新笔记」。",
                 )
 
-    if intent in {"general_chat", "note_search", "note_context_qa"}:
+    if intent in READ_ONLY_INTENTS:
         return _langgraph_response(
             payload=payload,
             user_id=user.id,
