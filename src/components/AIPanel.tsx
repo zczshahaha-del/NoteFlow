@@ -1213,7 +1213,11 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
               data-retrieval-status={msg.retrievalStatus}
             >
               {msg.retrievalStatus === "degraded" && Boolean(msg.sources?.length) && (
-                <p className="mb-1 text-[12px] text-jelly-text-muted">部分检索步骤未完成，以下回答仅依据可用来源。</p>
+                <p className="mb-1 text-[12px] text-jelly-text-muted">
+                  {msg.retrievalReasons?.includes("index_pending")
+                    ? "部分相关笔记的索引还在更新，以下来源可能不全。"
+                    : "部分检索步骤未完成，以下回答仅依据可用来源。"}
+                </p>
               )}
               {msg.retrievalStatus === "index_pending" && msg.contextMode !== "rag_v2_library" && (
                 <p className="mb-1 text-[12px] text-jelly-text-muted">索引更新中，当前笔记只能核对已保存的片段。</p>

@@ -63,6 +63,60 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
             release.set()
             return await asyncio.wait_for(asyncio.gather(one, two), 6)
 
+    async def test_portable_boundaries_and_legacy_markdown(self):
+        import httpx
+        from fastapi import FastAPI
+        from app.routers import knowledge_backup as exports
+
+        app = FastAPI()
+        app.include_router(notes.router)
+        app.include_router(exports.router)
+        app.dependency_overrides[notes.get_current_user] = lambda: self.user
+        tags = [str(n) for n in range(100)]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def check_downloads(expected):
+                for suffix in ("", "?volumes=true", "/markdown", "/markdown?noteId=portable"):
+                    with self.subTest(expected=expected, suffix=suffix):
+                        response = await client.get("/knowledge-backup" + suffix)
+                        if suffix.startswith("/markdown"):
+                            self.assertEqual(response.status_code, 200)
+                            self.assertEqual([n["content"] for n in response.json()["notes"]], ["完整正文"])
+                        else:
+                            self.assertEqual(response.status_code, expected)
+                            if expected == 409:
+                                self.assertIn("Markdown", response.json()["detail"])
+
+            parent = None
+            for depth in range(65):
+                if depth == 64:
+                    level64 = parent
+                parent = await self.folder(str(depth), parent)
+            response = await client.post("/notes", json={"id": "portable", "title": "资料", "content": "完整正文",
+                                                         "categoryId": parent, "tags": tags})
+            self.assertEqual(response.status_code, 200)
+            await check_downloads(200)
+            package = backup.KnowledgeBackup.model_validate((await client.get("/knowledge-backup")).json())
+            self.assertEqual((package.notes[0].tags, len(package.categories)), (tags, 65))
+            for endpoint in ("/notes", "/categories"):
+                self.assertEqual((await client.post(endpoint, json={"id": "invalid/id"})).status_code, 422)
+            for method, url in (("PUT", "/notes/portable"), ("POST", "/notes")):
+                with self.subTest(method=method):
+                    invalid = await client.request(method, url, json={"tags": tags + ["101"]})
+                    self.assertEqual(invalid.status_code, 422)
+            async with S.begin() as db:
+                (await db.get(Note, "portable")).tags = tags + ["101"]
+            await check_downloads(409)
+            await client.put("/notes/portable", json={"tags": tags})
+            with self.subTest(case="66th folder"):
+                self.assertEqual((await client.post("/categories", json={"parentId": parent})).status_code, 422)
+            subtree = await self.folder("分支")
+            await self.folder("叶子", subtree)
+            with self.subTest(case="move subtree"):
+                self.assertEqual((await client.put("/categories/"+subtree, json={"parentId": level64})).status_code, 422)
+            async with S.begin() as db:
+                db.add(NoteCategory(id=uuid4().hex, name="历史目录", parent_id=parent, user_id=self.user.id))
+            await check_downloads(409)
+
     async def test_create_folder_overlapping_import_keeps_both_and_one_receipt(self):
         await notes.create_note(notes.NotePayload(title="导入样本", content="正文"), self.user)
         package = await backup.export_knowledge(self.user.id)
@@ -144,6 +198,22 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
         restored = await notes.restore_note(row["note"]["id"], self.user)
         self.assertIsNone(restored["note"]["categoryId"])
 
+    async def test_body_requires_a_version_but_metadata_does_not(self):
+        original = (await notes.create_note(notes.NotePayload(title="示例", content="A"), self.user))["note"]
+        async def save(**fields):
+            return (await notes.update_note(original["id"], notes.NoteUpdatePayload(**fields), self.user))["note"]
+
+        current = await save(content="B", expectedContentHash=original["contentHash"])
+        for base in ({}, {"expectedContentHash": "", "expectedUpdatedAt": ""}, {"expectedContentHash": original["contentHash"]}):
+            with self.subTest(base=base):
+                with self.assertRaises(HTTPException) as error:
+                    await save(content="C", title="不可写入", **base)
+                self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual((await save(tags=["标签"]))["content"], "B")
+        latest = await save(title="改名")
+        self.assertEqual(latest["contentHash"], current["contentHash"])
+        self.assertEqual((await save(content="", expectedUpdatedAt=latest["updatedAt"]))["content"], "")
+
     async def test_create_replay_lost_response_and_concurrency(self):
         from app.models.db import NoteIndexJob
         for explicit in (None, uuid4().hex):
@@ -155,7 +225,7 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
             async with S() as db:
                 jobs = list(await db.scalars(select(NoteIndexJob).filter_by(note_id=note_id)))
                 self.assertEqual(len(jobs), 2)
-            await notes.update_note(note_id, notes.NoteUpdatePayload(title="Y", content="B"), self.user)
+            await notes.update_note(note_id, notes.NoteUpdatePayload(title="Y", content="B", expectedContentHash=first["note"]["contentHash"]), self.user)
             replay = (await create())["note"]
             self.assertEqual(replay["content"], "B")
             self.assertEqual(replay["creationContentHash"], first["note"]["contentHash"])

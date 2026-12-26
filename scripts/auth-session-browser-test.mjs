@@ -90,10 +90,31 @@ try {
   page.on("pageerror", error => errors.push(error.name));
   const loginForm = page.getByRole("button", { name: "使用密码登录", exact: true });
   const signIn = async () => {
-    await loginForm.click();
-    await page.getByRole("textbox", { name: "邮箱", exact: true }).fill(user.email);
+    const email = page.getByRole("textbox", { name: "邮箱", exact: true });
+    await loginForm.waitFor();
+    if (scenario === "renew") {
+      // Select email in the same frame, before the deferred password focus.
+      const keptFocus = await loginForm.evaluate(async button => {
+        button.focus();
+        button.click();
+        await Promise.resolve();
+        const field = document.querySelector('input[type="email"]');
+        field.focus();
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        return document.activeElement === field;
+      });
+      assert.ok(keptFocus, "Method switch stole email focus");
+    } else {
+      await loginForm.click();
+    }
+    await email.fill(user.email);
     await page.getByPlaceholder("密码", { exact: true }).fill("synthetic-entry-password");
-    await page.getByRole("button", { name: "登录", exact: true }).click();
+    assert.equal(await email.inputValue(), user.email);
+    const submit = page.getByRole("button", { name: "登录", exact: true });
+    assert.ok(await submit.isEnabled());
+    const response = page.waitForResponse(r => new URL(r.url()).pathname === base + "api/auth/login");
+    const [login] = await Promise.all([response, submit.click()]);
+    assert.equal(login.status(), 200);
   };
   const retry = page.getByRole("button", { name: "重新读取", exact: true });
   const workbench = page.locator(".workspace-center-layer");
@@ -101,9 +122,7 @@ try {
     new URL(response.url()).pathname === base + "api/categories" && response.status() === status);
 
   await page.goto(url);
-  const loaded = waitForCategories(200);
-  await signIn();
-  await loaded;
+  await Promise.all([waitForCategories(200), signIn()]);
   assert.equal(renewed, 1);
   await workbench.waitFor();
 
@@ -120,9 +139,7 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem("noteflow:cached-auth-session")), null);
 
   scenario = "normal";
-  const reloaded = waitForCategories(200);
-  await signIn();
-  await reloaded;
+  await Promise.all([waitForCategories(200), signIn()]);
   const cookies = await context.cookies();
   assert.ok(cookies.some(cookie => cookie.path === "/" && cookie.name === cookieName && cookie.value === "stale-root"));
   assert.ok(cookies.some(cookie => cookie.path === base && cookie.name !== cookieName && cookie.httpOnly));

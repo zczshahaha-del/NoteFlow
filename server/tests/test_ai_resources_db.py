@@ -1,5 +1,6 @@
 """Use an isolated migrated PostgreSQL database. No real model calls."""
 import asyncio
+from contextlib import nullcontext
 import os
 from types import SimpleNamespace
 import unittest
@@ -119,7 +120,7 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(cfg, "DEEPSEEK_API_KEY", "offline"))
         self.enterContext(patch.object(cfg, "AI_CACHE_ENABLED", False))
         self.enterContext(patch.object(MemoryContextService, "enabled", AsyncMock(return_value=False)))
-        for reasons in [("length", "length"), ("stop", "length"), ("stop", "stop")]:
+        for reasons in [("length", "length"), ("stop", "length"), ("stop", "stop"), ("error",)]:
             with self.subTest(reasons=reasons):
                 uid, did, sid = self.user.id, uuid4().hex, uuid4().hex
                 async with S.begin() as db:
@@ -133,6 +134,8 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
                 def respond(request):
                     reason = reasons[len(calls)]
                     calls.append(reason)
+                    if reason == "error":
+                        return httpx.Response(400, text="PRIVATE_MODEL_ECHO")
                     text = "正文未完" if reason == "length" else "完整正文"
                     return httpx.Response(200, json={"choices": [
                         {"finish_reason": reason, "message": {"content": text}}
@@ -140,10 +143,22 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
 
                 with patch.object(ai.httpx, "AsyncClient",
                                   lambda **kw: client(transport=httpx.MockTransport(respond), **kw)):
-                    await draft_worker._run_claim(did, sid, "claim")
+                    with self.assertLogs(draft_worker.logger, level="ERROR") if "error" in reasons else nullcontext() as log:
+                        await draft_worker._run_claim(did, sid, "claim")
                 async with S() as db:
                     saved = await db.get(NoteDraftSection, sid)
-                    if "length" in reasons:
+                    if "error" in reasons:
+                        from app.routers import drafts
+                        row = await db.get(NoteDraft, did)
+                        raw = row.draft_config
+                        response = await drafts.get_draft(did, self.user)
+                        self.assertEqual((saved.status, saved.content), ("failed", "已有可用正文"))
+                        self.assertNotIn("PRIVATE_MODEL_ECHO", str((raw, response, log.output)))
+                        self.assertTrue(raw["generationJob"]["error"])
+                        row.draft_config = {"generationJob": {"error": "PRIVATE_MODEL_ECHO"}}
+                        await db.commit()
+                        self.assertNotIn("PRIVATE_MODEL_ECHO", str(await drafts.get_draft(did, self.user)))
+                    elif "length" in reasons:
                         self.assertEqual((saved.status, saved.content), ("failed", "已有可用正文"))
                         self.assertIn("长度上限", (await db.get(NoteDraft, did)).draft_config["generationJob"]["error"])
                     else:
@@ -180,6 +195,45 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
                 model.assert_not_awaited()
         result = await self.delayed("generate_edit_preview", self.create, duplicate)
         self.assertEqual(result["preview"]["newContent"], "改后")
+
+    async def test_lease_renewal_does_not_charge_or_resurrect_abandoned_slots(self):
+        from app.services import ai_budget
+        key = (self.user.id, "interactive")
+        with ai_account(*key), patch.object(cfg, "AI_INTERACTIVE_CONCURRENCY", 1), \
+                patch.object(ai_budget, "LEASE_SECONDS", 0.3):
+            async with provider_attempt({"input": ["一"]}):
+                async with S() as db:
+                    initial = await db.get(AiAllowance, key)
+                await asyncio.sleep(0.5)
+                with self.assertRaises(HTTPException) as denied:
+                    async with provider_attempt({"input": ["二"]}):
+                        pass
+                self.assertEqual(denied.exception.status_code, 429)
+                async with S() as db:
+                    renewed = await db.get(AiAllowance, key)
+                    self.assertEqual(renewed.units, initial.units)
+                    self.assertEqual(renewed.leases.keys(), initial.leases.keys())
+            async with S.begin() as db:
+                row = await db.get(AiAllowance, key)
+                self.assertEqual(row.leases, {})
+                row.leases = {"call:expired": ["dead", 0]}
+            async with provider_attempt({"input": ["三"]}):
+                async with S() as db:
+                    self.assertNotIn("call:expired", (await db.get(AiAllowance, key)).leases)
+
+    async def test_lost_lease_stops_call_and_does_not_release_successor(self):
+        from app.services import ai_budget
+        key = (self.user.id, "interactive")
+        with ai_account(*key), patch.object(ai_budget, "LEASE_SECONDS", 0.3):
+            with self.assertRaises(HTTPException) as lost:
+                async with provider_attempt({"input": ["一"]}):
+                    async with S.begin() as db:
+                        row = await db.get(AiAllowance, key, with_for_update=True)
+                        row.leases = {next(iter(row.leases)): ["other", 9999999999]}
+                    await asyncio.sleep(1)
+            self.assertEqual(lost.exception.status_code, 503)
+            async with S() as db:
+                self.assertEqual(list((await db.get(AiAllowance, key)).leases.values()), [["other", 9999999999]])
 
     async def test_slots_are_shared_across_tasks_and_released_on_cancel(self):
         started = asyncio.Event()

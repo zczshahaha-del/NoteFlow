@@ -173,7 +173,6 @@ def _is_rate_limit_response(status_code: int, text: str) -> bool:
 
 async def _stream_deepseek(body: dict) -> AsyncIterator[dict]:
     retry_delays = [1.5, 3.0, 6.0]
-    last_error = ""
     for attempt in range(len(retry_delays) + 1):
         async with provider_attempt(body), httpx.AsyncClient(timeout=httpx.Timeout(300.0)) as client:
             async with client.stream(
@@ -184,13 +183,12 @@ async def _stream_deepseek(body: dict) -> AsyncIterator[dict]:
             ) as resp:
                 if resp.status_code != 200:
                     error_text = (await resp.aread()).decode(errors="ignore")
-                    last_error = error_text
                     if _is_rate_limit_response(resp.status_code, error_text) and attempt < len(retry_delays):
                         await asyncio.sleep(retry_delays[attempt])
                         continue
                     if _is_rate_limit_response(resp.status_code, error_text):
                         raise ValueError(ERR_RATE_LIMITED)
-                    raise ValueError(f"DeepSeek API error: {error_text}")
+                    raise ValueError("DeepSeek API error")
                 async for line in resp.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -208,7 +206,7 @@ async def _stream_deepseek(body: dict) -> AsyncIterator[dict]:
                     yield data
                 # HTTP EOF is not the provider's terminal SSE event.
                 raise IncompleteStream()
-    raise ValueError(ERR_RATE_LIMITED if _is_rate_limit_response(429, last_error) else f"DeepSeek API error: {last_error}")
+    raise ValueError(ERR_RATE_LIMITED)
 
 
 def _delta_text(chunk: dict) -> str:
@@ -360,7 +358,7 @@ async def complete_chat(
                 json=body,
             )
             if resp.status_code != 200:
-                raise ValueError(f"DeepSeek API error: {resp.text}")
+                raise ValueError(ERR_RATE_LIMITED if resp.status_code == 429 else "DeepSeek API error")
             try:
                 data = resp.json()
             except ValueError:

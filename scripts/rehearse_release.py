@@ -72,6 +72,13 @@ async def fixture(action):
                 require(persisted == AFTER, "post-cutover edit was lost")
                 if action == "write":
                     delta.write_text(persisted)
+        elif action == "remove_index_rows":
+            # Only in the disposable restored copy, after checking all citations.
+            from sqlalchemy import delete
+            from app.models.db import NoteChunk, RagNode
+            async with S.begin() as session:
+                for model in (NoteChunk, RagNode):
+                    await session.execute(delete(model).filter_by(user_id="alice", note_id="alice-0"))
         elif action == "drain":
             from app.services.index_worker import _claim_and_run_one
             for _ in range(40):
@@ -184,6 +191,9 @@ def run_drill(tmp):
         require(snapshot(restored) == final, "candidate restore differs")
         audit(restored, True)
         stage(restored, "check_delta")
+        stage(restored, "remove_index_rows")
+        damaged = audit(restored, False)
+        require(damaged["missing"] == damaged["incompleteArtifacts"] == 2, "missing index rows passed verification")
         restore("old", rollback)
         require(snapshot(rollback) == initial, "rollback base differs")
         stage(rollback, "replay", previous)

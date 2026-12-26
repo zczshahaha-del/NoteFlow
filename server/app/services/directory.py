@@ -1,5 +1,8 @@
 """Serialize structural changes before reading edges, never while calling providers."""
-from sqlalchemy import text
+from sqlalchemy import select, text
+
+from app.models.db import NoteCategory
+from app.services.library_limits import MAX_CATEGORY_DEPTH
 
 
 async def lock_directory(session, user_id: str) -> None:
@@ -9,6 +12,31 @@ async def lock_directory(session, user_id: str) -> None:
         await session.execute(text(
             "SELECT pg_advisory_xact_lock(hashtextextended(:owner, 0))"
         ), {"owner": "noteflow:directory:" + user_id})
+
+
+async def fits_category_depth(session, user_id: str, parent_id: str, moving_id: str | None = None) -> bool:
+    """Call under the directory lock. Backups also include deleted descendants."""
+    edges = await session.execute(select(NoteCategory.id, NoteCategory.parent_id)
+                                  .where(NoteCategory.user_id == user_id))
+    parents = dict(edges.all())
+    depth = 0
+    while parent_id:
+        depth += 1
+        if depth >= MAX_CATEGORY_DEPTH or parent_id == moving_id:
+            return False
+        parent_id = parents.get(parent_id)
+    if not moving_id:
+        return True
+    children = {}
+    for child, parent in parents.items():
+        children.setdefault(parent, []).append(child)
+    level = [moving_id]
+    while level:
+        depth += 1
+        if depth > MAX_CATEGORY_DEPTH:
+            return False
+        level = [child for parent in level for child in children.get(parent, ())]
+    return True
 
 
 def visible_parents(rows):

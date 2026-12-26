@@ -122,29 +122,32 @@ export default function LoginPage({ onSignIn, onEmailCodeSignIn, onSignUp }: Log
     setSending(false);
   };
   const clearFeedback = () => setFeedback({ text: "", error: false });
+  const focusAfterSwitch = (target: typeof emailInput) => {
+    const previous = document.activeElement;
+    window.requestAnimationFrame(() => {
+      // A later click or Tab must win over the switch's default focus.
+      if (document.activeElement === document.body || document.activeElement === previous) {
+        target.current?.focus();
+      }
+    });
+  };
   const changeMode = (next: Mode) => {
     if (submitting.current) return;
     const returningToPasswordLogin = next === "login" && mode === "reset";
-    const previousFocus = document.activeElement;
     stopSend(); setMode(next); setStep("email"); setMethod(returningToPasswordLogin ? "password" : "code");
     setCode(""); setPassword(""); setVisible(false); setCapsLock(false); clearFeedback();
-    window.requestAnimationFrame(() => {
-      const activeField = document.activeElement;
-      // The user may have already focused the new password field before this frame.
-      if (returningToPasswordLogin && activeField !== document.body && activeField !== previousFocus) return;
-      emailInput.current?.focus();
-    });
+    focusAfterSwitch(emailInput);
   };
   const changeMethod = () => {
     if (submitting.current) return;
     stopSend(); setStep("email"); setMethod(method === "code" ? "password" : "code");
     setCode(""); setPassword(""); setVisible(false); setCapsLock(false); clearFeedback();
-    window.requestAnimationFrame(() => { if (method === "code") passwordInput.current?.focus(); else emailInput.current?.focus(); });
+    focusAfterSwitch(method === "code" ? passwordInput : emailInput);
   };
   const editEmail = () => {
     if (submitting.current) return;
     stopSend(); setStep("email"); setCode(""); setPassword(""); setVisible(false); setCapsLock(false); clearFeedback();
-    window.requestAnimationFrame(() => emailInput.current?.focus());
+    focusAfterSwitch(emailInput);
   };
   const sendCode = async () => {
     if (!validEmail || seconds || sendRequest.current || submitting.current) return;

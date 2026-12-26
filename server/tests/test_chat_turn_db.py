@@ -346,6 +346,25 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(log.query_preview)
             self.assertNotIn("私人问题", str(log.metrics))
 
+    async def test_partial_library_answer_keeps_citation_and_warning_in_history(self):
+        from app.routers import notes
+        from app.services import index_worker
+        self.enterContext(patch.multiple(cfg, EMBEDDING_PROVIDER="none", EMBEDDING_API_KEY="",
+                                         RAG_RERANK_ENABLED=False, RAG_VECTOR_ENABLED=False, RAG_BM25_ENABLED=True))
+        await notes.create_note(notes.NotePayload(title="第一篇", content="HAZEL402 甲"), self.user)
+        for _ in range(30):
+            if not await index_worker._claim_and_run_one():
+                break
+        await notes.create_note(notes.NotePayload(title="第二篇", content="HAZEL402 乙"), self.user)
+        api = await self.session_api()
+        start = await self.turn("汇总所有关于 HAZEL402 的笔记", mode="ask_notes")
+        event, = (e for e in self.events if e.get("type") == "context")
+        history = (await api.get(start["sessionId"]+"/messages")).json()["messages"]
+        for row in (event, history[-1]):
+            self.assertEqual(row["retrievalStatus"], "degraded")
+            self.assertIn("index_pending", row["retrievalReasons"])
+            self.assertEqual(len(row["sources"]), 1)
+
     async def test_first_question_and_updated_note_until_index_ready(self):
         from app.routers import notes
         from app.services import index_worker
@@ -376,7 +395,7 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((event["retrievalStatus"], history["retrievalStatus"]), ("index_pending",)*2)
         self.assertEqual(ready["retrievalStatus"], "matched")
         self.assertEqual(len(self.requests), 1)
-        await notes.update_note(note_id, notes.NoteUpdatePayload(content="商品 PIONEER318"), self.user)
+        await notes.update_note(note_id, notes.NoteUpdatePayload(content="商品 PIONEER318", expectedContentHash=notes._content_hash("商品 MARIGOLD783")), self.user)
         answer, updated, _ = await ask("PIONEER318")
         self.assertIn("索引", answer)
         self.assertEqual(updated["retrievalStatus"], "index_pending")

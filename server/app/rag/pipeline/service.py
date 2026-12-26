@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import re
 import time
 
 from app.config import cfg
@@ -17,7 +18,26 @@ from app.services.observability import record_metric
 from app.utils import random_id
 
 
-async def _unpublished_note(request, plan):
+def _coverage_terms(question: str) -> list[str] | None:
+    """None means an ordinary query. An empty list asks for the whole library."""
+    text = question.lower()
+    if not re.search(r"列全|所有(?!权|者)|全部|每一篇|一篇不漏|(?<![.\w])(?:all|every)\s", text):
+        return None
+    if not re.search(r"列全|列出|列举|查找|找出|搜索|汇总|整理|总结|一篇不漏|笔记|文档|知识库|"
+                     r"\b(?:list|find|show|summarize|notes?)\b", text):
+        return None
+    # Remove the enumeration instruction itself: a pending note containing
+    # “包含” or “笔记” is not evidence that it covers the requested topic.
+    subject = re.sub(
+        r"列全|列出|列举|查找|找出|搜索|汇总|整理|总结|所有(?!权|者)|全部|每一篇|一篇不漏|"
+        r"包含|关于|提到|有关|相关|笔记|文档|内容|知识库|请|帮我|我的|"
+        r"\b(?:list|find|show|summarize|all|every|my|notes?|about|containing|the)\b", " ", text,
+    )
+    terms = [term.strip("的") for term in re.findall(r"[\w+#-]+", subject)]
+    return list(dict.fromkeys(term for term in terms if len(term) >= 2))[:5]
+
+
+async def _unpublished_note(request, plan, coverage=None):
     # Only inspect the requested note, or unpublished notes matching one of
     # the same literal terms used by retrieval. Never expose a library body.
     status = func.coalesce(RagIndexState.status, "pending")
@@ -31,11 +51,12 @@ async def _unpublished_note(request, plan):
         stmt = stmt.where(Note.id == request.note_id).add_columns(
             func.substr(Note.content, 1, 800 if request.limit_note_excerpts else 2400))
     else:
-        terms = literal_terms(plan)
-        if not terms:
+        terms = literal_terms(plan) if coverage is None else coverage
+        if terms:
+            stmt = stmt.where(or_(*(column.icontains(term, autoescape=True)
+                                   for column in (Note.title, Note.content) for term in terms)))
+        elif coverage is None:
             return None, ""
-        stmt = stmt.where(or_(*(column.icontains(term, autoescape=True)
-                               for column in (Note.title, Note.content) for term in terms)))
     async with AsyncSessionLocal() as session:
         row = (await session.execute(stmt.limit(1))).first()
         if row:
@@ -43,18 +64,18 @@ async def _unpublished_note(request, plan):
     return None, ""
 
 
-async def retrieval_outcome(request, retrieval, rerank_trace, citations):
+async def retrieval_outcome(request, retrieval, rerank_trace, citations, coverage=None):
     """Use the same coverage rules for the chat API and the fixed evaluation."""
     reasons = [f"{name}_{info['status']}" for name, info in retrieval.trace.get("channels", {}).items()
                if info.get("status") in ("timeout", "failed")]
     if rerank_trace.get("fallback"):
         reasons.append("reranker_" + rerank_trace["status"])
-    if citations:
+    if citations and coverage is None:
         return ("degraded" if reasons else "matched"), tuple(reasons), ""
     excerpt = ""
     try:
         async with asyncio.timeout(cfg.RAG_CHANNEL_TIMEOUT_MS / 1000):
-            state, excerpt = await _unpublished_note(request, retrieval.query_plan)
+            state, excerpt = await _unpublished_note(request, retrieval.query_plan, coverage)
     except TimeoutError:
         state = None
         reasons.append("index_check_timeout")
@@ -62,8 +83,11 @@ async def retrieval_outcome(request, retrieval, rerank_trace, citations):
         reasons.append("index_failed")
     elif state:
         reasons.append("index_pending")
-        return "index_pending", tuple(reasons), excerpt
-    elif retrieval.candidates:
+        if not citations:
+            return "index_pending", tuple(reasons), excerpt
+    if citations:
+        return ("degraded" if reasons else "matched"), tuple(reasons), ""
+    if not state and retrieval.candidates:
         # A note changed after ranking or every candidate was dropped.
         reasons.append("no_valid_citation")
     return ("degraded" if reasons else "no_match"), tuple(reasons), ""
@@ -86,9 +110,13 @@ class LlamaIndexRagService:
             )
 
         started = time.perf_counter()
+        # Use the topic on both sides of the publication boundary. Otherwise
+        # "包含" alone can turn an unrelated pending note into a citation later.
+        coverage = None if request.note_id else _coverage_terms(request.question)
+        search_query = " ".join(coverage) if coverage else request.question
         retrieval = await retrieve_candidates(
             request.user_id,
-            request.question,
+            search_query,
             note_id=request.note_id,
         )
         reranked, rerank_trace = await rerank_with_fallback(
@@ -104,8 +132,10 @@ class LlamaIndexRagService:
             max_excerpt_chars=800 if request.limit_note_excerpts else None,
         )
         sources = [citation_to_dict(citation) for citation in context.citations]
-        status, reasons, excerpt = await retrieval_outcome(request, retrieval, rerank_trace, sources)
+        status, reasons, excerpt = await retrieval_outcome(request, retrieval, rerank_trace, sources, coverage)
         context_text = context.text
+        if sources and "index_pending" in reasons:
+            context_text = "部分相关笔记仍在索引。仅根据已有来源回答，不要声称已列全。\n" + context_text
         if not sources and status != "no_match":
             context_text = unavailable_answer(status, reasons)
             if excerpt:

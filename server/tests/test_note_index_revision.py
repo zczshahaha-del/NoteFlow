@@ -65,7 +65,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
     async def test_restore_indexed_version(self):
         await self.create()
         await self.drain()
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
         async with S() as s:
             version = await s.scalar(select(NoteVersion.id).where(NoteVersion.note_id == self.key, NoteVersion.content == A))
@@ -74,7 +74,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_return_to_cancelled_version(self):
         await self.create()
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
         with self.assertRaises(HTTPException) as error:
             await self.save(content=A, expectedContentHash=content_hash(A))
@@ -124,9 +124,9 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         job_id = await index_worker._claim_one()
         claim, note = await index_worker._load_claim(job_id)
         prepared = await index_worker._prepare_index(note, rag=True)
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
-        await self.save(content=A)
+        await self.save(content=A, expectedContentHash=content_hash(B))
         await self.check_result()
         await index_worker._publish_index(claim, note, prepared)
         async with S() as s:
@@ -138,7 +138,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         async with S.begin() as s:
             for row in await s.scalars(select(NoteIndexJob).filter_by(note_id=self.key)):
                 row.status = "failed"
-        await self.save(content=B)
+        await self.save(content=B, expectedContentHash=content_hash(A))
         await self.drain()
         await self.save(content=A, expectedContentHash=content_hash(B))
         await self.check_result()
@@ -178,7 +178,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
             await self.drain()
             self.assertTrue(any("MINT" in text for text in texts))
             provider.side_effect = TimeoutError()
-            await self.save(content=B)
+            await self.save(content=B, expectedContentHash=content_hash(A))
             await self.drain()
             async with S() as s:
                 self.assertTrue(await s.scalar(select(RagEmbedding.id).filter_by(note_id=self.key, status="failed")))
@@ -194,6 +194,59 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await reconcile(config))["queued"], 2)
                 await self.drain()
                 self.assertEqual((await reconcile(config))["queued"], 0)
+
+    async def test_cutover_requires_physical_index_rows_and_can_repair_them(self):
+        import sys
+        from pathlib import Path
+        from app.models.db import NoteChunk
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[2] / "scripts"), *sys.path]):
+            from reconcile_note_indexes import reconcile, ready_for_cutover
+
+        await notes.create_note(notes.NotePayload(title="空白", content=""), self.user)
+        await notes.create_note(notes.NotePayload(id=self.key, title="两节",
+                                content="# 第一节\nHAZEL alpha\n# 第二节\nHAZEL bravo"), self.user)
+        await self.drain()
+        args = SimpleNamespace(user_id=self.user.id, batch_size=10, after_note_id="", max_notes=10,
+                               apply=False, cursor_file=None, max_embedding_tokens=0)
+        self.assertTrue(ready_for_cutover(await reconcile(args)))
+        for model in (RagNode, NoteChunk):
+            async with S.begin() as s:
+                rows = (await s.scalars(select(model).filter_by(note_id=self.key))).all()
+                self.assertGreaterEqual(len(rows), 2)
+                await s.delete(rows[0])
+        report = await reconcile(args)
+        self.assertFalse(ready_for_cutover(report))
+        self.assertEqual(report["missing"], 2)
+        args.apply = True
+        self.assertEqual((await reconcile(args))["queued"], 2)
+        args.apply = False
+        self.assertFalse(ready_for_cutover(await reconcile(args)))
+        await self.drain()
+        self.assertTrue(ready_for_cutover(await reconcile(args)))
+        async with S.begin() as s:
+            for model in (RagNode, NoteChunk):
+                await s.execute(delete(model).where(model.note_id == self.key))
+        self.assertEqual((await reconcile(args))["missing"], 2)
+
+    async def test_only_exhaustive_queries_warn_about_relevant_pending_sources(self):
+        await self.create()
+        await self.drain()
+        retrieve = configured_rag_service().retrieve
+        question = "列出所有包含 HAZEL 的笔记"
+        await notes.create_note(notes.NotePayload(title="其他笔记", content="包含无关任务"), self.user)
+        clean = await retrieve(RagRequest(self.user.id, question))
+        self.assertEqual((clean.retrieval_status, len(clean.sources)), ("matched", 1))
+        await notes.create_note(notes.NotePayload(title="同主题", content="HAZEL bravo"), self.user)
+        usual = await retrieve(RagRequest(self.user.id, "HAZEL"))
+        self.assertEqual((usual.retrieval_status, len(usual.sources)), ("matched", 1))
+        partial = await retrieve(RagRequest(self.user.id, question))
+        self.assertEqual((partial.retrieval_status, len(partial.sources)), ("degraded", 1))
+        self.assertIn("index_pending", partial.retrieval_reasons)
+        self.assertNotIn("HAZEL bravo", partial.context_text)
+        await self.drain()
+        full = await retrieve(RagRequest(self.user.id, question))
+        self.assertEqual((full.retrieval_status, len(full.sources)), ("matched", 2))
+        self.assertTrue(all("HAZEL" in row["snippet"] for row in full.sources))
 
     async def test_status_is_scoped_and_never_fabricates_citations(self):
         self.enterContext(patch.object(cfg, "RAG_VECTOR_ENABLED", True))

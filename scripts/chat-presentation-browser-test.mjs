@@ -310,6 +310,15 @@ try{
     const citation={noteId:'synthetic-note',noteTitle:'合成来源',sectionId:null,sectionTitle:null,sourceType:'note',snippet:'合成片段',score:1};
     await page.evaluate(({text,citation})=>window.presentationTest.replace(text,'completed',[citation]),{text:canonical,citation});
     await page.getByText('正确正文',{exact:true}).waitFor();
+    await page.evaluate(() => {
+      const api = window.presentationTest;
+      api.chat.chatMessages = api.chat.chatMessages.map(m => ({
+        ...m, retrievalStatus: 'degraded', retrievalReasons: ['index_pending'],
+      }));
+      api.render();
+    });
+    await page.locator('[data-retrieval-status="degraded"]').waitFor();
+    assert.equal(await page.getByText("部分相关笔记的索引还在更新，以下来源可能不全。", {exact:true}).count(), 1);
     await page.locator('[data-chat-citation="1"]').click();assert.equal(await page.evaluate(()=>window.presentationTest.sources.at(-1).noteId),'synthetic-note');
     await page.locator('[data-language-toggle]').click();await page.locator('[data-language-option="javascript"]').click();
     assert.equal(await page.locator('.chat-code-block').getAttribute('data-language'),'javascript');

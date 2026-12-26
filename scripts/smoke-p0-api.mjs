@@ -36,7 +36,7 @@ const fixtureId = `p0-smoke-${Date.now()}`;
 let fixtureCreated = false;
 
 try {
-  await jsonRequest("/api/notes", {
+  const created = await jsonRequest("/api/notes", {
     method: "POST",
     headers,
     body: JSON.stringify({
@@ -53,6 +53,7 @@ try {
     headers,
     body: JSON.stringify({
       content: `# 搜索测试\n\n${query} 用于验证正文、小节与语义检索。\n\n第二版内容。`,
+      expectedContentHash: created.note.contentHash,
       source: "manual_edit",
       changeSummary: "P0 smoke test version",
     }),

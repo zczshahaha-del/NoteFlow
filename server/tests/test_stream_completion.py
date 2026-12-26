@@ -51,6 +51,18 @@ class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):
         async with aclosing(stream):
             return [chunk async for chunk in stream]
 
+    async def test_provider_error_never_includes_response_body(self):
+        for stream in (False, True):
+            with self.subTest(stream=stream):
+                self.response = "PRIVATE_MODEL_ECHO"
+                self.status = 400
+                with self.assertRaises(ValueError) as error:
+                    if stream:
+                        await self.collect()
+                    else:
+                        await ai.complete_chat([{"role": "user", "content": "test"}])
+                self.assertNotIn(self.response, str(error.exception))
+
     async def test_non_streaming_only_caches_complete_text(self):
         messages = [{"role": "user", "content": "章节"}]
         valid = {"finish_reason": "stop", "message": {"content": "完成"}}

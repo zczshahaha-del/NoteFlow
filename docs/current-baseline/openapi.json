@@ -361,6 +361,9 @@
           "id": {
             "anyOf": [
               {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
                 "type": "string"
               },
               {
@@ -1632,12 +1635,16 @@
           },
           "content": {
             "default": "",
+            "maxLength": 8388608,
             "title": "Content",
             "type": "string"
           },
           "id": {
             "anyOf": [
               {
+                "maxLength": 64,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]+$",
                 "type": "string"
               },
               {
@@ -1679,10 +1686,10 @@
             "title": "Summary"
           },
           "tags": {
-            "default": [],
             "items": {
               "type": "string"
             },
+            "maxItems": 100,
             "title": "Tags",
             "type": "array"
           },
@@ -1770,6 +1777,7 @@
           "content": {
             "anyOf": [
               {
+                "maxLength": 8388608,
                 "type": "string"
               },
               {
@@ -1835,6 +1843,7 @@
           },
           "source": {
             "default": "manual_edit",
+            "maxLength": 50,
             "title": "Source",
             "type": "string"
           },
@@ -1855,6 +1864,7 @@
                 "items": {
                   "type": "string"
                 },
+                "maxItems": 100,
                 "type": "array"
               },
               {

@@ -26,6 +26,7 @@ from app.services.draft_save import DraftSaveError, save_confirmed_draft
 from app.services.draft_trace import DraftRunLink, draft_run_link, draft_stage
 from app.services.draft_brief import DraftBrief, generation_request
 from app.services.heading_numbers import draft_numbering_style, number_generated_section, number_markdown_headings
+from app.services.runtime_errors import public_draft_config
 from app.utils import random_id
 
 router = APIRouter(tags=["drafts"])
@@ -213,7 +214,7 @@ def _draft_out(draft: NoteDraft, sections: list[NoteDraftSection]) -> dict:
         "includeCode": draft.include_code,
         "includeExercises": draft.include_exercises,
         "extraRequest": draft.extra_request,
-        "draftConfig": draft.draft_config or {},
+        "draftConfig": public_draft_config(draft.draft_config),
         "bodyInstruction": str((draft.draft_config or {}).get("bodyInstruction") or ""),
         "outline": draft.outline,
         "assembledContent": draft.assembled_content,
@@ -498,7 +499,7 @@ async def update_draft(
             brief = payload.generationBrief.model_dump()
             if not brief["title"].strip():
                 raise HTTPException(status_code=400, detail="标题不能为空")
-            config = dict(draft.draft_config or {})
+            config = public_draft_config(draft.draft_config)
             existing_brief = config.get("generationBrief")
             if isinstance(existing_brief, dict) and any(
                 str(existing_brief.get(key) or "").strip() != str(brief.get(key) or "").strip()
@@ -557,7 +558,7 @@ async def update_draft(
             draft.outline = _outline_from_sections(draft, active_sections)
             draft.assembled_content = ""
         if "bodyInstruction" in payload.model_fields_set:
-            config = dict(draft.draft_config or {})
+            config = public_draft_config(draft.draft_config)
             config["bodyInstruction"] = (payload.bodyInstruction or "").strip()[:4000]
             draft.draft_config = config
         if payload.regenerateGenerated:
@@ -571,7 +572,7 @@ async def update_draft(
                     section.confirmed_at = None
                     reset_ids.append(section.id)
             if reset_ids:
-                config = dict(draft.draft_config or {})
+                config = public_draft_config(draft.draft_config)
                 job = dict(config.get("generationJob") or {})
                 attempts = dict(job.get("attempts") or {})
                 for section_id in reset_ids:
@@ -771,7 +772,7 @@ async def assemble_draft(
         draft.assembled_content = content
         draft.status = "assembled"
         if payload.expectedUpdatedAt:
-            draft.draft_config = {**(draft.draft_config or {}), "assembledRevision": True}
+            draft.draft_config = {**public_draft_config(draft.draft_config), "assembledRevision": True}
         await session.commit()
         await session.refresh(draft)
         return {"draft": _draft_out(draft, await _get_sections(session, user.id, draft.id))}
@@ -796,7 +797,7 @@ async def generate_all_draft_sections(
         if not sections:
             raise HTTPException(status_code=400, detail="draft has no sections")
 
-        config = dict(draft.draft_config or {})
+        config = public_draft_config(draft.draft_config)
         previous_job = dict(config.get("generationJob") or {})
         attempts = dict(previous_job.get("attempts") or {})
         if payload.retryFailed:
@@ -837,7 +838,7 @@ async def stop_all_draft_sections(
         draft = await _get_draft(session, user.id, draft_id, for_update=True)
         if draft.status not in {"generating", "failed"}:
             return {"draft": _draft_out(draft, await _get_sections(session, user.id, draft.id))}
-        config = dict(draft.draft_config or {})
+        config = public_draft_config(draft.draft_config)
         job = dict(config.get("generationJob") or {})
         job["cancelRequested"] = True
         job["status"] = "stopped"

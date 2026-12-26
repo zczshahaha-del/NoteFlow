@@ -14,6 +14,7 @@ from sqlalchemy import select, text
 from app.config import cfg
 from app.database import AsyncSessionLocal
 from app.services.directory import lock_directory, visible_parents
+from app.services.library_limits import MAX_CATEGORY_DEPTH, MAX_TAGS, NoteBody, NoteTags, RecordId
 from app.models.db import NoteCategory, Note, NoteVersion, NoteAttachment, IntegrationOutbox
 from app.services.attachment_policy import safe_filename, validated_content_type
 from app.services.attachment_service import cleanup_intent
@@ -28,7 +29,7 @@ RESERVED_CLIENT_IDS = frozenset({'__proto__', 'constructor', 'prototype', 'toStr
 
 class Record(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    id: str = Field(min_length=1, max_length=64, pattern=r'^[A-Za-z0-9_-]+$')
+    id: RecordId
     createdAt: datetime
     updatedAt: datetime | None = None
     deletedAt: datetime | None = None
@@ -51,9 +52,9 @@ class CategoryRecord(Record):
 class NoteRecord(Record):
     title: str = Field(min_length=1, max_length=255)
     categoryId: str | None = None
-    content: str = Field(max_length=8 * 1024 * 1024)
+    content: NoteBody
     summary: str | None = None
-    tags: list[str] = Field(default_factory=list, max_length=100)
+    tags: NoteTags = Field(default_factory=list)
     pinned: bool = False
     favorite: bool = False
 
@@ -61,7 +62,7 @@ class NoteRecord(Record):
 class VersionRecord(Record):
     noteId: str
     title: str = Field(min_length=1, max_length=255)
-    content: str = Field(max_length=8 * 1024 * 1024)
+    content: NoteBody
     changeSummary: str | None = None
     source: str = Field(default='manual_edit', max_length=50)
 
@@ -94,7 +95,7 @@ class KnowledgeBackup(BaseModel):
         for row in self.categories:
             seen = {row.id}; parent = row.parentId
             while parent is not None:
-                if parent not in categories or parent in seen or len(seen) > 64:
+                if parent not in categories or parent in seen or len(seen) >= MAX_CATEGORY_DEPTH:
                     raise ValueError('invalid folder hierarchy')
                 seen.add(parent); parent = categories[parent].parentId
         for row in self.notes:
@@ -125,10 +126,15 @@ def _common(row):
     return dict(id=row.id, createdAt=row.created_at, updatedAt=getattr(row, 'updated_at', None), deletedAt=getattr(row, 'deleted_at', None))
 
 
-async def export_knowledge(user_id: str, *, volumes=False, markdown=False, note_id=None) -> KnowledgeBackup:
+class MarkdownSnapshot(BaseModel):
+    """Read-only projection, never accepted as a restorable archive."""
+    categories: list[dict]
+    notes: list[dict]
+
+
+async def export_knowledge(user_id: str, *, volumes=False, markdown=False, note_id=None) -> KnowledgeBackup | MarkdownSnapshot:
     expanded = volumes or markdown
     budget = MAX_ARCHIVE_BYTES if expanded else MAX_BACKUP_BYTES
-    storage = build_object_storage(cfg.ATTACHMENT_STORAGE_ROOT)
     async with AsyncSessionLocal() as session:
         # One consistent SQL snapshot. Immutable object contents are retained by
         # locking their metadata until bytes have been read.
@@ -162,14 +168,36 @@ async def export_knowledge(user_id: str, *, volumes=False, markdown=False, note_
                 await stream.close()
             return values
 
-        categories = await rows(NoteCategory, 10000 if expanded else 500)
+        categories = [] if markdown and note_id else await rows(NoteCategory, 10000 if expanded else 500)
         notes = await rows(Note, 20000 if expanded else 500)
-        if markdown and note_id:
-            if not notes:
-                raise ValueError("所选笔记已不可用")
-            categories = []
-        versions = [] if markdown else await rows(NoteVersion, 100000 if expanded else 5000)
-        attachments = [] if markdown else await rows(NoteAttachment, 5000 if expanded else 500)
+        if markdown and note_id and not notes:
+            raise ValueError("所选笔记已不可用")
+        parents, _ = visible_parents(categories)
+        active = {c.id for c in categories if not c.deleted_at}
+        if markdown:
+            snapshot = MarkdownSnapshot(
+                categories=[dict(**_common(r), name=r.name, parentId=parents[r.id], sortOrder=r.sort_order)
+                            for r in categories],
+                notes=[dict(**_common(r), title=r.title, categoryId=r.category_id if r.category_id in active else None,
+                            content=r.content, summary=r.summary, tags=r.tags, pinned=r.is_pinned, favorite=r.is_favorite) for r in notes],
+            )
+            if len(snapshot.model_dump_json().encode()) > budget:
+                raise ValueError("超过单次正文导出上限")
+            return snapshot
+        for note in notes:
+            if len(note.tags) > MAX_TAGS:
+                raise ValueError(f"笔记 {note.id} 超过 {MAX_TAGS} 个标签，请先减少标签或导出 Markdown。")
+        for category in categories:
+            parent = parents[category.id]
+            for _ in range(MAX_CATEGORY_DEPTH - 1):
+                if parent is None:
+                    break
+                parent = parents[parent]
+            if parent is not None:
+                raise ValueError(f"目录 {category.id} 超过 {MAX_CATEGORY_DEPTH} 层，请先移动目录或导出 Markdown。")
+        versions = await rows(NoteVersion, 100000 if expanded else 5000)
+        attachments = await rows(NoteAttachment, 5000 if expanded else 500)
+        storage = build_object_storage(cfg.ATTACHMENT_STORAGE_ROOT)
         data = []
         size = 0
         for row in attachments:
@@ -180,8 +208,6 @@ async def export_knowledge(user_id: str, *, volumes=False, markdown=False, note_
                 raise ValueError('附件校验失败，未生成不完整备份')
             data.append(AttachmentRecord(**_common(row), noteId=row.note_id, fileName=row.file_name,
                                          contentType=row.content_type, sha256=row.sha256, data=base64.b64encode(content).decode()))
-        parents, _ = visible_parents(categories)
-        active = {c.id for c in categories if not c.deleted_at}
         model = VolumeBackup if expanded else KnowledgeBackup
         backup = model(exportedAt=datetime.utcnow(),
             categories=[CategoryRecord(**_common(r), name=r.name, parentId=parents[r.id], sortOrder=r.sort_order) for r in categories],
