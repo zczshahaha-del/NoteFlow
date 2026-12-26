@@ -190,3 +190,50 @@ class ResourcesTest(unittest.IsolatedAsyncioTestCase):
                 row.day -= 1
             async with provider_attempt({"messages": [], "max_tokens": 1000}):
                 pass
+
+    async def test_chat_disconnect_releases_lease_under_anyio_cancellation(self):
+        from app.routers.agent import _ChatStreamResponse
+        from app.services.run_service import RunService
+        entered = asyncio.Event()
+
+        async def streaming():
+            async with provider_attempt({"messages": [], "max_tokens": 512}):
+                entered.set()
+                await asyncio.Event().wait()
+                yield "never sent"
+
+        async def disconnect():
+            await entered.wait()
+            return {"type": "http.disconnect"}
+
+        with (ai_account(self.user.id, "interactive"), patch.object(cfg, "AI_INTERACTIVE_CONCURRENCY", 1),
+              patch.object(RunService, "cancel", AsyncMock())):
+            response = _ChatStreamResponse(streaming(), user_id=self.user.id, run_id="synthetic")
+            await asyncio.wait_for(response({"type": "http"}, disconnect, AsyncMock()), 5)
+            async with S() as db:
+                row = await db.get(AiAllowance, (self.user.id, "interactive"))
+                self.assertEqual(len(row.leases), 0)
+                self.assertGreater(row.units, 0)
+            async with provider_attempt({"input": ["retry"]}):
+                pass
+
+    async def test_locked_allowance_wait_is_bounded_and_does_not_charge(self):
+        from app.services import ai_budget
+
+        key = (self.user.id, "interactive")
+        with ai_account(*key):
+            async with provider_attempt({"input": ["first"]}):
+                pass
+            async with S.begin() as blocker:
+                before = await blocker.get(AiAllowance, key, with_for_update=True)
+                units = before.units
+                with (patch.object(ai_budget, "LEASE_DB_TIMEOUT", 0.2),
+                      self.assertRaises(HTTPException) as busy):
+                    async with asyncio.timeout(2), provider_attempt({"input": ["blocked"]}):
+                        self.fail("locked request started")
+                self.assertEqual(busy.exception.status_code, 503)
+            async with S() as db:
+                row = await db.get(AiAllowance, key)
+                self.assertEqual((row.units, row.leases), (units, {}))
+            async with provider_attempt({"input": ["retry"]}):
+                pass
