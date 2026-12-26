@@ -228,6 +228,26 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
                 await s.execute(delete(model).where(model.note_id == self.key))
         self.assertEqual((await reconcile(args))["missing"], 2)
 
+    async def test_only_exhaustive_queries_warn_about_relevant_pending_sources(self):
+        await self.create()
+        await self.drain()
+        retrieve = configured_rag_service().retrieve
+        question = "列出所有包含 HAZEL 的笔记"
+        await notes.create_note(notes.NotePayload(title="其他笔记", content="包含无关任务"), self.user)
+        clean = await retrieve(RagRequest(self.user.id, question))
+        self.assertEqual((clean.retrieval_status, len(clean.sources)), ("matched", 1))
+        await notes.create_note(notes.NotePayload(title="同主题", content="HAZEL bravo"), self.user)
+        usual = await retrieve(RagRequest(self.user.id, "HAZEL"))
+        self.assertEqual((usual.retrieval_status, len(usual.sources)), ("matched", 1))
+        partial = await retrieve(RagRequest(self.user.id, question))
+        self.assertEqual((partial.retrieval_status, len(partial.sources)), ("degraded", 1))
+        self.assertIn("index_pending", partial.retrieval_reasons)
+        self.assertNotIn("HAZEL bravo", partial.context_text)
+        await self.drain()
+        full = await retrieve(RagRequest(self.user.id, question))
+        self.assertEqual((full.retrieval_status, len(full.sources)), ("matched", 2))
+        self.assertTrue(all("HAZEL" in row["snippet"] for row in full.sources))
+
     async def test_status_is_scoped_and_never_fabricates_citations(self):
         self.enterContext(patch.object(cfg, "RAG_VECTOR_ENABLED", True))
         await self.create()

@@ -101,6 +101,14 @@ print('ok')
 
 
 class RagRetrievalTest(unittest.TestCase):
+    def test_exhaustive_intent_does_not_rewrite_technical_questions(self):
+        from app.rag.pipeline.service import _coverage_terms
+        for query in ("Promise.all() 如何处理异常", "Python all() 怎么用", "所有权转移", "所有线程都要加锁吗"):
+            self.assertIsNone(_coverage_terms(query))
+        self.assertEqual(_coverage_terms("请列全关于并发控制的笔记"), ["并发控制"])
+        self.assertEqual(_coverage_terms("List all my notes about HAZEL"), ["hazel"])
+        self.assertEqual(_coverage_terms("汇总所有笔记"), [])
+
     def test_tokenizer_keeps_code_symbols_and_chinese_search_terms(self) -> None:
         with patch.object(cfg, "RAG_BM25_TOKENIZER", "fallback"):
             tokens = tokenize("缓存雪崩 __enter__ C++")
