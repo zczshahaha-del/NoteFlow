@@ -172,7 +172,7 @@ export function titleFromNodeName(name: string): string {
   return name.trim().replace(/\.md$/i, "").trim() || "未命名笔记";
 }
 
-function noteName(title: string): string {
+export function noteName(title: string): string {
   const normalized = titleFromNodeName(title);
   return normalized.endsWith(".md") ? normalized : `${normalized}.md`;
 }

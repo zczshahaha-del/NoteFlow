@@ -240,11 +240,12 @@ export async function listNoteVersions(noteId: string): Promise<NoteVersionRecor
 
 export async function restoreNoteVersion(
   noteId: string,
-  versionId: string
+  versionId: string,
+  expectedContentHash: string,
 ): Promise<NoteRecord> {
   const response = await apiFetch(
     `/api/notes/${encodeURIComponent(noteId)}/versions/${encodeURIComponent(versionId)}/restore`,
-    { method: "POST" }
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expectedContentHash }) }
   );
   if (!response.ok) throw new Error(await readApiError(response));
   const data = await readApiJson<{ note: NoteRecord }>(response);
