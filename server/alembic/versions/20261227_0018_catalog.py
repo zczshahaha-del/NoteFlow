@@ -19,7 +19,7 @@ _EVENTS = {
 
 
 def upgrade():
-    op.execute("""CREATE TABLE note_catalog_versions (
+    op.execute("""CREATE TABLE IF NOT EXISTS note_catalog_versions (
         user_id varchar(64) PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
         revision bigint NOT NULL
     )""")
