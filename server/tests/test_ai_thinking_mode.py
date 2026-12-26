@@ -34,7 +34,7 @@ class AIThinkingModeTest(unittest.IsolatedAsyncioTestCase):
         body = json.loads(request.content)
         self.requests.append(body)
         if body["stream"]:
-            chunk = {"choices": [{"delta": {"content": "回答"}}]}
+            chunk = {"choices": [{"delta": {"content": "回答"}, "finish_reason": "stop"}]}
             return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
         message = {"content": self.answers.pop(0)}
         return httpx.Response(200, json={"choices": [{"message": message}]})

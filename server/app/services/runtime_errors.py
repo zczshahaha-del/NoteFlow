@@ -3,6 +3,18 @@ from __future__ import annotations
 import re
 
 
+class IncompleteStream(ValueError):
+    """Only these fixed messages can be surfaced to the SSE consumer."""
+
+    def __init__(self, reason: str = ""):
+        if reason == "length":
+            self.code = "ai_length_limit"
+            super().__init__("生成已达到长度上限，内容未完成。请缩小范围后重试。")
+        else:
+            self.code = "ai_stream_incomplete"
+            super().__init__("模型未返回完整内容，请重试。")
+
+
 def public_error_message(exc: Exception) -> str:
     raw = str(exc).strip()
     lowered = raw.lower()

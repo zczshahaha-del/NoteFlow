@@ -133,3 +133,29 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((len(self.sources), len(self.jobs)), (1, 1))
         self.recall.assert_awaited_once()
         self.assertIs(normal["memoryEnabled"], True)
+
+    async def test_partial_response_is_failed_not_learned_or_replayed(self):
+        from app.services import ai_cache
+
+        with patch.object(cfg, "AI_CACHE_ENABLED", True), patch.dict(ai_cache._memory_cache, {}, clear=True):
+            full = self.body
+            self.body = 'data: {"choices":[{"delta":{"content":"部分回答"}}]}\n\n'
+            await self.turn()
+            before = (self.run.status, self.run.output_text, len(self.sources), len(self.jobs))
+            self.assertEqual(len(self.requests), 1)
+            self.body = full
+            await self.turn()
+            self.assertEqual((before, len(self.requests)), (("failed", "部分回答", 0, 0), 2))
+            self.assertEqual((self.run.status, self.run.output_text), ("completed", "好的"))
+            self.assertEqual((len(self.sources), len(self.jobs)), (1, 1))
+
+    async def test_missing_graph_terminal_event_does_not_commit_success(self):
+        from app.agent.contracts import RuntimeEvent
+
+        async def events(state, **kwargs):
+            yield RuntimeEvent(type="agent_session", runId=state["run_id"], sessionId=state["session_id"])
+            yield RuntimeEvent.from_wire({"choices": [{"delta": {"content": "半段"}}]})
+        with patch.object(agent_turn, "stream_readonly_graph", events):
+            await self.turn()
+        self.assertEqual((self.run.status, len(self.jobs)), ("failed", 0))
+        self.assertEqual(self.events[-1]["status"], "failed")

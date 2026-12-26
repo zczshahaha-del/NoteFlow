@@ -68,7 +68,7 @@ def _langgraph_response(
         context_mode: Optional[str] = None
         failed = False
         error_message = ""
-        done_event = _agent_done_event(session_id, run_id)
+        done_event = None
         with trace_scope(
             trace_id=run_state.get("trace_id") or "",
             session_id=session_id, run_id=run_id, node="langgraph",
@@ -117,15 +117,20 @@ def _langgraph_response(
                 yield _sse_format(_agent_error_event(session_id, run_id, error_message))
 
             answer = "".join(answer_parts).strip()
-            status = "failed" if failed else "completed"
+            terminal = (done_event or {}).get("status")
+            if not failed and terminal not in {"completed", "cancelled"}:
+                failed = True
+                error_message = "回答未完成，请重试。"
+                yield _sse_format(_agent_error_event(session_id, run_id, error_message, "ai_stream_incomplete"))
+            status = "failed" if failed else terminal
             committed = await _finish_agent_run(
                 user_id=user_id, session_id=session_id, run_id=run_id,
                 status=status, answer=answer,
                 context_mode=context_mode, sources=sources,
                 error_message=error_message or None,
-                learn_from_chat=memory_enabled and not payload.retryAnswerOnly,
+                learn_from_chat=status == "completed" and memory_enabled and not payload.retryAnswerOnly,
             )
-            yield _sse_format({**done_event, "status": status if committed else "cancelled"})
+            yield _sse_format({**(done_event or _agent_done_event(session_id, run_id)), "status": status if committed else "cancelled"})
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(

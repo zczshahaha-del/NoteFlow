@@ -43,7 +43,7 @@ def _stream_chat_key(payload: ai_service.ChatRequest) -> str:
         max_tokens=ai_service._normalize_max_tokens(payload.maxTokens),
         temperature=ai_service._clamp_temperature(payload.temperature),
     )
-    return ai_cache_key("stream-chat", body)
+    return ai_cache_key(ai_service.CHAT_STREAM_CACHE, body)
 
 
 def _complete_chat_key(messages: list[dict], max_tokens: int = 1200, temperature: float = 0.0) -> str:
@@ -63,7 +63,7 @@ def _stream_note_key(req: NoteGenerateRequest) -> str:
         max_tokens=ai_service._normalize_max_tokens(req.maxTokens),
         temperature=ai_service._clamp_temperature(req.temperature),
     )
-    return ai_cache_key("stream-note", body)
+    return ai_cache_key(ai_service.NOTE_STREAM_CACHE, body)
 
 
 async def main_async():
@@ -121,6 +121,7 @@ async def main_async():
             await asyncio.sleep(0.02)
             yield {"choices": [{"delta": {"content": "第一段"}, "finish_reason": None}]}
             yield {"choices": [{"delta": {"content": "第二段"}, "finish_reason": None}]}
+            yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
 
         ai_service._stream_deepseek = fake_stream
         lock_payload = ai_service.ChatRequest(question="并发重复问题")

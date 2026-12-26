@@ -13,6 +13,7 @@ from app.agent.contracts import RuntimeEvent
 from app.config import cfg
 from app.providers.contracts import ChatProviderRequest, ProviderChatMessage
 from app.rag.pipeline.context import validate_citation_indexes
+from app.services.runtime_errors import IncompleteStream
 from app.services.selection_context import has_selection_scope, selection_context_text, whole_note_id
 
 
@@ -334,6 +335,8 @@ def build_readonly_graph(
                     ))
                 answer_text = cleaned
             return {"answer": answer_text}
+        except IncompleteStream as exc:
+            return {"error_code": exc.code, "error_message": str(exc), "status": "failed"}
         except Exception as exc:
             return {"error_code": "ai_stream_failed", "error_message": str(exc), "status": "failed"}
 
@@ -346,11 +349,16 @@ def build_readonly_graph(
 
     async def error(state: ReadonlyAgentState) -> dict[str, Any]:
         public_message = "只读 Agent 暂时无法完成请求。"
+        if state.get("error_code") == "ai_length_limit":
+            public_message = str(IncompleteStream("length"))
+        elif state.get("error_code") == "ai_stream_incomplete":
+            public_message = str(IncompleteStream())
         await deps.emit(RuntimeEvent(
             type="agent_error", status="failed", code=state.get("error_code") or "agent_failed",
             message=public_message, sessionId=state.get("session_id"), runId=state.get("run_id"),
         ))
-        await deps.emit(_choice_delta(public_message))
+        if state.get("error_code") not in {"ai_length_limit", "ai_stream_incomplete"}:
+            await deps.emit(_choice_delta(public_message))
         await deps.emit(RuntimeEvent(
             type="agent_done", status="failed", sessionId=state.get("session_id"), runId=state.get("run_id"),
             payload={"runtime": "langgraph_readonly", "readOnly": True},
