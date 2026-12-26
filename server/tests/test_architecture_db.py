@@ -269,6 +269,7 @@ class ArchitectureDB(unittest.IsolatedAsyncioTestCase):
         async def slow_model(body):
             await asyncio.sleep(0.08)
             yield ai.cached_delta("reply")
+            yield ai.cached_stop_delta()
 
         with patch.dict(metrics._domain_duration_samples_ms, {}, clear=True):
             async with small.connect():

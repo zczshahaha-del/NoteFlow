@@ -70,6 +70,21 @@ def make_note_version(note: Note, source: str, change_summary: Optional[str]) ->
     )
 
 
+def check_note_version(note: Note, expected_hash: str | None, expected_time: str | None = None) -> None:
+    content_conflict = (
+        has_note_content_conflict(expected_hash, note.content or "")
+        if expected_hash
+        else has_note_version_conflict(expected_time, note.updated_at)
+    )
+    if content_conflict:
+        raise NoteWriteError("version_conflict", {
+            "code": "NOTE_VERSION_CONFLICT",
+            "message": "笔记已在其他设备更新，请先处理同步冲突。",
+            "currentUpdatedAt": note.updated_at.isoformat(),
+            "currentContentHash": content_hash(note.content or ""),
+        })
+
+
 async def apply_note_changes(session: AsyncSession, user_id: str, note_id: str, changes: NoteChanges) -> Note:
     repository = NoteRepository(session)
     note = await repository.get(user_id, note_id, include_deleted=True, for_update=True)
@@ -80,19 +95,7 @@ async def apply_note_changes(session: AsyncSession, user_id: str, note_id: str, 
     if changes.category_provided and changes.category_id and await repository.get_category(user_id, changes.category_id) is None:
         raise NoteWriteError("category_missing", "category not found")
 
-    content_conflict = (
-        has_note_content_conflict(changes.expected_content_hash, note.content or "")
-        if changes.expected_content_hash
-        else has_note_version_conflict(changes.expected_updated_at, note.updated_at)
-    )
-    if content_conflict:
-        raise NoteWriteError("version_conflict", {
-            "code": "NOTE_VERSION_CONFLICT",
-            "message": "笔记已在其他设备更新，请先处理同步冲突。",
-            "currentUpdatedAt": note.updated_at.isoformat(),
-            "currentContentHash": content_hash(note.content or ""),
-        })
-
+    check_note_version(note, changes.expected_content_hash, changes.expected_updated_at)
     content_changed = changes.content is not None and changes.content != (note.content or "")
     if content_changed:
         session.add(make_note_version(note, changes.source, changes.change_summary))

@@ -12,7 +12,7 @@ from app.repositories.index_jobs import IndexJobRepository
 from app.repositories.notes import NoteRepository
 from app.services.markdown_index import index_note_now
 from app.services.note_write import (
-    NoteChanges, NoteWriteError, apply_note_changes, clean_note_title as _clean_title,
+    NoteChanges, NoteWriteError, apply_note_changes, check_note_version, clean_note_title as _clean_title,
     content_hash as _content_hash, make_note_version as _make_version,
 )
 from app.services.note_library import (
@@ -63,6 +63,10 @@ class NoteUpdatePayload(BaseModel):
     changeSummary: Optional[str] = None
     expectedUpdatedAt: Optional[str] = None
     expectedContentHash: Optional[str] = None
+
+
+class RestoreVersionPayload(BaseModel):
+    expectedContentHash: str = Field(min_length=1)
 
 
 class ReindexPayload(BaseModel):
@@ -625,10 +629,15 @@ async def list_note_versions(
 async def restore_note_version(
     note_id: str,
     version_id: str,
+    payload: RestoreVersionPayload,
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
-        note = await _get_note(session, user.id, note_id, include_deleted=True, for_update=True)
+        note = await _get_note(session, user.id, note_id, for_update=True)
+        try:
+            check_note_version(note, payload.expectedContentHash)
+        except NoteWriteError as error:
+            raise HTTPException(status_code=409, detail=error.detail) from error
         version = await NoteRepository(session).get_version(user.id, note_id, version_id)
         if version is None:
             raise HTTPException(status_code=404, detail="version not found")
@@ -636,7 +645,6 @@ async def restore_note_version(
         session.add(_make_version(note, "restore", f"restore version {version.id}"))
         note.title = version.title
         note.content = version.content
-        note.deleted_at = None
         await index_note_now(session, note)
         return {"note": await _commit_note(session, note)}
 

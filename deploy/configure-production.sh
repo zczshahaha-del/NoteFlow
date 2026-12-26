@@ -64,6 +64,7 @@ set_env "$server_env" MEM0_HISTORY_DB_PATH /app/data/mem0/history.db
 set_env "$server_env" ATTACHMENT_STORAGE_ROOT /app/data/attachments
 
 chmod 600 "$root_env" "$server_env"
+python3 deploy/production.py check
 
 sed "s/__PUBLIC_IP__/${public_ip}/g" deploy/nginx-bootstrap.conf > /etc/nginx/sites-available/noteflow
 if [[ -L /etc/nginx/sites-enabled/default || -f /etc/nginx/sites-enabled/default ]]; then
@@ -72,7 +73,5 @@ fi
 ln -sfn /etc/nginx/sites-available/noteflow /etc/nginx/sites-enabled/noteflow
 nginx -t
 systemctl reload nginx
-
-docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
 
 printf 'Production configuration prepared for https://%s\n' "$public_ip"

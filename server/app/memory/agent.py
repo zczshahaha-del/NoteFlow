@@ -13,6 +13,7 @@ from app.database import AsyncSessionLocal
 from app.models.db import ChatMessage as DbChatMessage, UserMemory
 from app.schemas.agent import AgentChatMessageIn
 from app.services.ai import ChatMessage
+from app.memory.chat_learning import memory_context_allowed
 from app.memory.engine import MemoryRecord
 from app.memory.domain import (
     add_memory_event,
@@ -648,7 +649,7 @@ async def history_recall_context(user_id: str, question: str) -> tuple[str, list
         ]
         result = await db.execute(
             select(DbChatMessage)
-            .where(DbChatMessage.user_id == user_id, DbChatMessage.role == "user")
+            .where(memory_context_allowed(), DbChatMessage.user_id == user_id, DbChatMessage.role == "user")
             .order_by(desc(DbChatMessage.created_at))
             .limit(120)
         )

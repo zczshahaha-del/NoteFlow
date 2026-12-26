@@ -12,6 +12,7 @@ const done = { type: 'agent_done', sessionId: 'session-a', runId: 'run-a', statu
 const stream = events => new Response(encode(events), { headers: { 'Content-Type': 'text/event-stream' } });
 globalThis.fetch = async (input, init) => {
   const url = String(input);
+  if (url.endsWith('/api/ai/notes/generate')) return replies.shift()();
   if (url.endsWith('/api/agent/chat')) {
     requests.push(JSON.parse(init.body));
     assert(replies.length, 'Each request needs an explicit synthetic response');
@@ -28,6 +29,14 @@ const vite = await createServer({ appType: 'custom', logLevel: 'silent', server:
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const until = async predicate => { for (let i=0;i<100;i++) { if (predicate()) return; await tick(); } assert.fail('Synthetic request did not settle'); };
 try {
+  const { generateNoteStream } = await vite.ssrLoadModule('/src/services/aiStream.ts');
+  const generate = () => generateNoteStream({ topic: '测试', onDelta: () => {} });
+  replies.push(() => stream([delta('半段')]));
+  await assert.rejects(generate(), /未完成/);
+  replies.push(() => stream([delta('半段'), '[DONE]']));
+  await assert.rejects(generate(), /未完成/);
+  replies.push(() => stream([delta('完整'), { choices: [{ delta: {}, finish_reason: 'stop' }] }, '[DONE]']));
+  await generate();
   const { useAppStore: store } = await vite.ssrLoadModule('/src/store/index.tsx');
   const seed = () => store.setState({ agentSessionId: 'session-a', agentTask: null, pendingCheckpoint: null,
     chatLoading: false, chatMessages: [], activeDraftContext: null, activeEditPreview: null,

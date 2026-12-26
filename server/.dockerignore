@@ -1,3 +1,14 @@
-.env
-*.exe
-.git
+**
+!requirements.lock
+!alembic.ini
+!alembic/
+!app/
+**/.env*
+**/*.log
+**/data
+**/__pycache__
+**/*.pyc
+**/*.db
+**/*.sqlite*
+**/*.pem
+**/*.key

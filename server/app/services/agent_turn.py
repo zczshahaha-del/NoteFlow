@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 from app.database import AsyncSessionLocal
 from app.deps import CurrentUser
 from app.memory.context import MemoryContextService
+from app.memory.chat_learning import memory_history_for_run as _memory_history
 from app.rag.service import RagRequest, configured_rag_service
 from app.repositories.drafts import DraftRepository
 from app.repositories.notes import NoteRepository
@@ -18,7 +19,7 @@ from app.services.draft_trace import DraftRunLink, draft_stage
 from app.memory.planning import memory_read_plan_from_turn_plan
 from app.services.runtime_errors import public_error_message
 from app.agent.sse import encode_event
-from app.observability.context import trace_scope
+from app.observability.context import log_failure, trace_scope
 from app.agent.langgraph_readonly import new_readonly_state, postgres_checkpointer, stream_readonly_graph
 from app.agent.langgraph_turn import graph_waiting_for_clarification, invoke_turn_graph, new_turn_state
 from app.services.agent_runtime import finish_agent_run as _finish_agent_run, record_tool_trace as _record_tool_trace, start_agent_run as _start_agent_run, update_agent_run_intent as _update_agent_run_intent
@@ -67,7 +68,7 @@ def _langgraph_response(
         context_mode: Optional[str] = None
         failed = False
         error_message = ""
-        done_event = _agent_done_event(session_id, run_id)
+        done_event = None
         with trace_scope(
             trace_id=run_state.get("trace_id") or "",
             session_id=session_id, run_id=run_id, node="langgraph",
@@ -90,6 +91,7 @@ def _langgraph_response(
                         data = event.to_wire()
                         if event.type == "agent_session":
                             data.setdefault("intent", intent)
+                            data["memoryEnabled"] = memory_enabled
                         elif event.type == "choices" and not failed:
                             delta = _event_delta_text(data)
                             if delta and not answer_parts:
@@ -115,15 +117,20 @@ def _langgraph_response(
                 yield _sse_format(_agent_error_event(session_id, run_id, error_message))
 
             answer = "".join(answer_parts).strip()
-            status = "failed" if failed else "completed"
+            terminal = (done_event or {}).get("status")
+            if not failed and terminal not in {"completed", "cancelled"}:
+                failed = True
+                error_message = "回答未完成，请重试。"
+                yield _sse_format(_agent_error_event(session_id, run_id, error_message, "ai_stream_incomplete"))
+            status = "failed" if failed else terminal
             committed = await _finish_agent_run(
                 user_id=user_id, session_id=session_id, run_id=run_id,
                 status=status, answer=answer,
                 context_mode=context_mode, sources=sources,
                 error_message=error_message or None,
-                learn_from_chat=memory_enabled and not payload.retryAnswerOnly,
+                learn_from_chat=status == "completed" and memory_enabled and not payload.retryAnswerOnly,
             )
-            yield _sse_format({**done_event, "status": status if committed else "cancelled"})
+            yield _sse_format({**(done_event or _agent_done_event(session_id, run_id)), "status": status if committed else "cancelled"})
             yield "data: [DONE]\n\n"
 
     return StreamingResponse(
@@ -225,6 +232,7 @@ def _terminal_turn_response(
         yield _sse_format(
             {
                 "type": "agent_session",
+                "memoryEnabled": False,
                 "sessionId": session_id,
                 "runId": run_id,
                 "intent": intent,
@@ -575,9 +583,7 @@ async def handle_checkpoint_action(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -756,7 +762,7 @@ async def handle_memory(
     turn_plan, intent,
 ):
     if not memory_enabled:
-        answer = "记忆功能现在是关闭的，我不会保存或读取你的个人记忆。你可以在个人资料里重新开启。"
+        answer = "本轮已关闭记忆，未读取或修改长期记忆。"
         trace = await _record_tool_trace(
             user_id=user.id,
             run_id=run_id,
@@ -833,7 +839,7 @@ async def handle_memory(
         action = "disable_memory"
         output_summary = tool_summary
     else:
-        tool_summary, memories = await _save_memory_from_question(user.id, payload.question, payload.history)
+        tool_summary, memories = await _save_memory_from_question(user.id, payload.question, await _memory_history(user.id, run_id))
         action = "save_memory"
         output_summary = tool_summary
     trace = await _record_tool_trace(
@@ -1008,9 +1014,7 @@ async def handle_draft_continue(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -1109,9 +1113,7 @@ async def handle_draft_create(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -1192,9 +1194,7 @@ async def handle_edit_preview(
     yield _sse_format(_choice_delta(answer))
     if memory_enabled:
         await _auto_save_memory_from_question(
-            user.id,
-            payload.question,
-            payload.history,
+            user.id, payload.question, await _memory_history(user.id, run_id),
         )
     yield _sse_format(
         {
@@ -1244,7 +1244,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
                 resume=payload.question if waiting else None,
             )
     except Exception as exc:
-        logger.exception("Turn planning failed")
+        log_failure(logger, "turn_planning_failed")
         answer = public_error_message(exc)
         await _update_agent_run_intent(
             user_id=user.id,
@@ -1329,15 +1329,19 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
     context_plan = _context_plan_from_turn_plan(turn_plan)
     force_note_answer = ContextSource.KNOWLEDGE_BASE in turn_plan.context_sources
     intent = context_plan.primary_intent
+    blocked_retry = payload.retryAnswerOnly and intent not in {"general_chat", "note_search", "note_context_qa"}
+    requested = payload.memoryEnabled and payload.mode != "ask_notes" and not force_note_answer
+    memory_enabled = not blocked_retry and await _effective_memory_enabled(user.id, requested)
     await _update_agent_run_intent(
         user_id=user.id,
         run_id=run_id,
         step_id=route_step_id,
         intent=intent,
+        memory_enabled=memory_enabled,
     )
     # A retry may produce an answer, but must never replay a writing or memory
     # operation, even if the planner changes its classification on this attempt.
-    if payload.retryAnswerOnly and intent not in {"general_chat", "note_search", "note_context_qa"}:
+    if blocked_retry:
         return _terminal_turn_response(
             user_id=user.id,
             run_state=run_state,
@@ -1346,7 +1350,6 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
             status="failed",
         )
     active_checkpoint = await _checkpoint_for_plan(user.id, payload.sessionId, intent)
-    memory_enabled = await _effective_memory_enabled(user.id, not force_note_answer)
 
     draft_source_id = None
     if intent == "note_draft_create":
@@ -1399,6 +1402,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
         yield _sse_format(
             {
                 "type": "agent_session",
+                "memoryEnabled": memory_enabled,
                 "sessionId": session_id,
                 "runId": run_id,
                 "intent": intent,
@@ -1620,7 +1624,7 @@ async def chat(payload: AgentChatPayload, user: CurrentUser, *, run_state: dict 
         except RunStopped:
             yield _sse_format(_agent_done_event(session_id, run_id, "cancelled"))
         except Exception as e:
-            logger.exception("Agent chat failed for run %s (intent=%s)", run_id, intent)
+            log_failure(logger, "chat_failed", run_id=run_id, intent=intent)
             error_text = _public_error_message(e)
             trace = await _record_tool_trace(
                 user_id=user.id,

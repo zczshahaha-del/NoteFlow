@@ -127,12 +127,38 @@ class NoteWriteConcurrencyTest(unittest.IsolatedAsyncioTestCase):
     async def test_two_devices_cannot_both_save_the_same_base(self):
         await self.assert_conflict_after(note_write, lambda: self.save("设备一的正文"), "设备一的正文")
 
+    async def test_history_restore_requires_current_live_note(self):
+        from fastapi import FastAPI
+        from httpx import ASGITransport, AsyncClient
+
+        api = FastAPI()
+        api.include_router(notes.router)
+        api.dependency_overrides[notes.get_current_user] = lambda: self.user
+        saved = await self.save("B")
+        version = (await notes.list_note_versions(self.note_id, self.user))["versions"][0]
+        path = f"/notes/{self.note_id}/versions/{version['id']}/restore"
+        async with AsyncClient(transport=ASGITransport(app=api), base_url="http://test") as client:
+            old = {"expectedContentHash": notes._content_hash(BASE_CONTENT)}
+            response = await client.post(path, json=old)
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(response.json()["detail"]["code"], "NOTE_VERSION_CONFLICT")
+            self.assertEqual((await client.post(path)).status_code, 422)
+            current = {"expectedContentHash": saved["note"]["contentHash"]}
+            response = await client.post(path, json=current)
+            self.assertEqual(response.json()["note"]["content"], BASE_CONTENT)
+            history = (await notes.list_note_versions(self.note_id, self.user))["versions"]
+            self.assertCountEqual([item["content"] for item in history], [BASE_CONTENT, "B"])
+            await notes.delete_note(self.note_id, self.user)
+            self.assertEqual((await client.post(path, json=old)).status_code, 404)
+
     async def test_manual_save_conflicts_with_version_restore(self):
         version_id = f"version-{self.user.id}"
         async with self.sessions.begin() as session:
             session.add(NoteVersion(id=version_id, note_id=self.note_id, user_id=self.user.id, title="测试", content="历史正文"))
         await self.assert_conflict_after(
-            notes, lambda: notes.restore_note_version(self.note_id, version_id, self.user), "历史正文",
+            notes, lambda: notes.restore_note_version(
+                self.note_id, version_id, notes.RestoreVersionPayload(expectedContentHash=notes._content_hash(BASE_CONTENT)), self.user,
+            ), "历史正文",
         )
 
     async def test_manual_save_conflicts_with_ai_preview_apply(self):

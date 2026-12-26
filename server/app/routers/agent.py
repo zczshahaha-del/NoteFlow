@@ -6,6 +6,7 @@ import anyio
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
+from app.observability.context import log_failure
 from app.config import cfg
 from app.deps import CurrentUser, get_current_user, redis_rate_limit
 from app.services.runtime_errors import public_error_message
@@ -89,7 +90,7 @@ class _ChatStreamResponse(StreamingResponse):
                         user_id, run_id = self.run_key
                         await RunService().cancel(user_id, run_id, "client_disconnected", cancel_checkpoints=False)
                     except Exception:
-                        logger.exception("Could not settle disconnected chat run %s", self.run_key[1])
+                        log_failure(logger, "chat_disconnect_settlement_failed", run_id=self.run_key[1])
 
 
 @router.get("/checkpoints/latest")
@@ -189,7 +190,7 @@ async def stream_chat_turn(
         try:
             response = await chat(payload, user, run_state=run_state)
         except Exception as exc:
-            logger.exception("Chat preparation failed for run %s", run_state["run_id"])
+            log_failure(logger, "chat_preparation_failed", run_id=run_state["run_id"])
             response = _terminal_turn_response(
                 user_id=user.id, run_state=run_state, intent="unknown",
                 answer=public_error_message(exc), status="failed",

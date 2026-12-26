@@ -7,6 +7,7 @@ interface StreamPayload {
   sessionId?: string;
   runId?: string;
   intent?: string;
+  memoryEnabled?: boolean;
   contextMode?: string;
   sources?: ChatSource[];
   id?: string;
@@ -53,13 +54,13 @@ interface StreamRequest {
   onFinishReason?: (reason: string) => void;
   onContext?: (context: { contextMode: string; sources: ChatSource[] }) => void;
   onAnswerReplace?: (content: string) => void;
-  onAgentSession?: (session: { sessionId: string; runId: string; intent: string }) => void;
+  onAgentSession?: (session: { sessionId: string; runId: string; intent: string; memoryEnabled?: boolean }) => void;
   onAgentDone?: (result: { sessionId: string; runId: string; status: string }) => void;
   onAgentError?: (error: { sessionId?: string; runId?: string; status: string; code?: string; message: string }) => void;
   onStreamError?: (error: { status: string; code?: string; message: string }) => void;
   onToolTrace?: (trace: AgentToolTrace) => void;
   onToolAction?: (action: AgentToolAction) => void;
-  requireCompletion?: boolean;
+  completion: "chat" | "note";
 }
 
 export interface GenerateNoteStreamParams {
@@ -124,7 +125,7 @@ export async function askAIStream({
   onFinishReason?: (reason: string) => void;
   onContext?: (context: { contextMode: string; sources: ChatSource[] }) => void;
   onAnswerReplace?: (content: string) => void;
-  onAgentSession?: (session: { sessionId: string; runId: string; intent: string }) => void;
+  onAgentSession?: (session: { sessionId: string; runId: string; intent: string; memoryEnabled?: boolean }) => void;
   onAgentDone?: (result: { sessionId: string; runId: string; status: string }) => void;
   onAgentError?: (error: { sessionId?: string; runId?: string; status: string; code?: string; message: string }) => void;
   onToolTrace?: (trace: AgentToolTrace) => void;
@@ -142,7 +143,7 @@ export async function askAIStream({
     onAgentError,
     onToolTrace,
     onToolAction,
-    requireCompletion: true,
+    completion: "chat",
     body: {
       sessionId,
       question,
@@ -168,6 +169,7 @@ export async function generateNoteStream({
 }: GenerateNoteStreamParams): Promise<void> {
   return streamAIResponse({
     path: "/api/ai/notes/generate",
+    completion: "note",
     signal,
     onDelta,
     onFinishReason,
@@ -189,7 +191,7 @@ async function streamAIResponse({
   onStreamError,
   onToolTrace,
   onToolAction,
-  requireCompletion = false,
+  completion,
 }: StreamRequest): Promise<void> {
   const response = await apiFetch(path, {
     method: "POST",
@@ -217,6 +219,7 @@ async function streamAIResponse({
   const decoder = new TextDecoder("utf-8");
   let buffer = "";
   let completed = false;
+  let finishReason: string | null = null;
 
   while (true) {
     const { value, done } = await reader.read();
@@ -239,6 +242,7 @@ async function streamAIResponse({
             sessionId: data.sessionId,
             runId: data.runId,
             intent: data.intent ?? "general_chat",
+            memoryEnabled: data.memoryEnabled,
           });
         }
         continue;
@@ -271,7 +275,7 @@ async function streamAIResponse({
         continue;
       }
       if (data.type === "agent_done") {
-        completed = true;
+        if (completion === "chat") completed = true;
         if (data.sessionId && data.runId) {
           onAgentDone?.({
             sessionId: data.sessionId,
@@ -314,9 +318,14 @@ async function streamAIResponse({
       const choice = data.choices?.[0];
       const delta = choice?.delta?.content;
       if (delta) onDelta(delta);
-      if (choice?.finish_reason) onFinishReason?.(choice.finish_reason);
+      if (choice?.finish_reason) {
+        finishReason = choice.finish_reason;
+        onFinishReason?.(finishReason);
+      }
     }
     if (done) break;
   }
-  if (requireCompletion && !completed) throw new Error("连接已中断，回复未完成。");
+  if (!completed || (completion === "note" && finishReason !== "stop")) {
+    throw new Error("连接已中断，回复未完成。");
+  }
 }

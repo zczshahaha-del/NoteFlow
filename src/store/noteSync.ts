@@ -5,8 +5,8 @@ import { clearKnowledgeBase, loadKnowledgeBase, migrateKnowledgeBase, type Knowl
 import { createCategory, deleteCategory, listCategories, updateCategory } from "../services/categories";
 import { createNote, deleteNote, getNote, listIndexJobs, loadCatalog, notePage, NoteVersionConflictError, reindexNote as reindexNoteRequest, restoreNote, restoreNoteVersion as restoreNoteVersionRequest, updateNote } from "../services/notes";
 import { hasRemoteConflict, getOfflineNoteEdit, listOfflineNoteEdits, queueOfflineNoteEdit, removeOfflineNoteEdit, type OfflineNoteEdit } from "../services/offlineQueue";
-import { buildTreeFromRecords, collectFileIds, collectFolderIds, findNode, findParentFolderId, insertNode, moveNodeToParent, reconcilePersistedNoteRecord, removeNode, renameNode, replaceNoteRecordInTree, titleFromNodeName, togglePinned, updateFileContentInTree, updateFileMetadata, updateNodeIndexStatus } from "./tree";
-import { isBundledDemoSnapshot, clearLocalNoteContentIfMatches, clearRecoveredNoteEdit, hasPendingLocalNoteContent, listRecoverableNoteEdits, readRecoverableNoteEdit, rebaseLocalNoteContent, resolveSelectedFileId, saveLocalSnapshot, saveLocalNoteContent } from "./persistence";
+import { buildTreeFromRecords, collectFileIds, collectFolderIds, findNode, findParentFolderId, insertNode, moveNodeToParent, noteName, reconcilePersistedNoteRecord, removeNode, renameNode, replaceNoteRecordInTree, titleFromNodeName, togglePinned, updateFileContentInTree, updateFileMetadata, updateNodeIndexStatus } from "./tree";
+import { type PendingNoteEdit, isBundledDemoSnapshot, clearLocalNoteContentIfMatches, clearRecoveredNoteEdit, hasPendingLocalNoteContent, listRecoverableNoteEdits, readRecoverableNoteEdit, rebaseLocalNoteContent, resolveSelectedFileId, saveLocalSnapshot, saveLocalNoteContent } from "./persistence";
 import { noteJournalScope, withInactiveNoteJournal } from "./noteJournalScope";
 import type { NoteSaveStatus, NoteSaveState, AppState, InternalAppState, WorkspaceStore } from "./workspaceTypes";
 import { taskWithCheckpoint } from "./workspaceHelpers";
@@ -19,7 +19,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
   let workspaceEpoch = 0;
   const noteMutationQueues = new Map<string, Promise<void>>();
   const noteOpenRequests = new Map<string, object>();
-  const localNoteEdits = new Map<string, { userId: string | null; content: string }>();
+  const localNoteEdits = new Map<string, PendingNoteEdit & { userId: string | null }>();
   const ownOfflineFallbacks = new Map<string, OfflineNoteEdit>();
   const noteCreationRequests = new Map<string, object>();
   let workspaceLoadRequest: object | null = null;
@@ -182,6 +182,15 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
     void removeOfflineNoteEdit(edit).catch(() => undefined);
   }
 
+  // Only a write in this tab's own edit chain can advance an outstanding draft.
+  function advanceEditBase(noteId: string, note: Pick<PendingNoteEdit, "contentHash" | "updatedAt">) {
+    const edit = localNoteEdits.get(noteId);
+    if (!edit) return;
+    const base = { updatedAt: note.updatedAt ?? null, contentHash: note.contentHash ?? null };
+    Object.assign(edit, base);
+    if (edit.userId) rebaseLocalNoteContent(edit.userId, noteId, edit.content, base);
+  }
+
   async function persistNoteContent(noteId: string, content: string) {
     const ownerId = useAppStore.getState().hydratedUserId, epoch = workspaceEpoch;
     const ownsNote = () => useAppStore.getState().hydratedUserId === ownerId && workspaceEpoch === epoch && Boolean(findFileById(useAppStore.getState().treeData, noteId));
@@ -193,9 +202,9 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
     try {
       const note = await enqueueNoteMutation(noteId, async () => {
         const beforeSave = useAppStore.getState();
-        if (!ownsNote() || beforeSave.fileContents[noteId] !== content) return null;
+        if (!ownsNote() || beforeSave.fileContents[noteId] !== content || localNoteEdits.get(noteId) !== editOwner) return null;
         if (noteCreationRequests.has(noteId)) throw new Error('笔记尚未创建成功，请先重试创建；当前正文已保留。');
-        const beforeSaveNote = findFileById(beforeSave.treeData, noteId);
+        const beforeSaveNote = editOwner ?? findFileById(beforeSave.treeData, noteId);
         baseUpdatedAt = beforeSaveNote?.updatedAt ?? null;
         baseContentHash = beforeSaveNote?.contentHash ?? null;
         return updateNote(noteId, {
@@ -213,9 +222,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
         useAppStore.setState({
           treeData: updateNodeIndexStatus(reconcilePersistedNoteRecord(current.treeData, note, latestLocalContent), noteId, 'outdated'),
         });
-        if (ownerId) rebaseLocalNoteContent(ownerId, noteId, latestLocalContent, {
-          updatedAt: note.updatedAt, contentHash: note.contentHash,
-        });
+        advanceEditBase(noteId, note);
         persistLocalCurrentState();
         return;
       }
@@ -671,7 +678,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
 
     updateFileContent: (id, content) => {
       const unsaved = noteSaveState("unsaved");
-      const base = findFileById(get().treeData, id);
+      const base = localNoteEdits.get(id) ?? findFileById(get().treeData, id);
       set((state) => ({
         fileContents: { ...state.fileContents, [id]: content },
         treeData: updateFileContentInTree(state.treeData, id, content),
@@ -679,10 +686,9 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
         ...(state.selectedFileId === id ? { noteSaveState: unsaved } : {}),
       }));
       const userId = get().hydratedUserId;
-      localNoteEdits.set(id, { userId, content });
-      if (userId && saveLocalNoteContent(userId, id, content, {
-        updatedAt: base?.updatedAt ?? null, contentHash: base?.contentHash ?? null,
-      })) {
+      const version = { updatedAt: base?.updatedAt ?? null, contentHash: base?.contentHash ?? null };
+      localNoteEdits.set(id, { userId, content, ...version });
+      if (userId && saveLocalNoteContent(userId, id, content, version)) {
         localStateCheckpoint = { userId, snapshot: snapshotFromState(get()) };
       }
       scheduleNoteSave(id, content);
@@ -762,8 +768,10 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           });
           persistLocalCurrentState();
           if (content === note.content) {
+            if (ownerId) clearLocalNoteContentIfMatches(ownerId, node.id, content);
             clearScheduledNoteSave(node.id); localNoteEdits.delete(node.id); setNoteSaveState(node.id, noteSaveState('saved'));
           } else {
+            advanceEditBase(node.id, note);
             setNoteSaveState(node.id, noteSaveState('unsaved')); scheduleNoteSave(node.id, content);
           }
           if (noteCreationRequests.get(node.id) === creation) noteCreationRequests.delete(node.id);
@@ -794,17 +802,9 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           changeSummary: "重命名笔记",
         }) : Promise.resolve(null)
       ), (note) => {
-          if (!note || !findFileById(get().treeData, id)) return;
-          const current = get();
-          const localContent = current.fileContents[note.id];
-          set({
-            treeData: replaceNoteRecordInTree(current.treeData, {
-              ...note,
-              content: localContent ?? note.content,
-            }),
-          });
-          persistLocalCurrentState();
-        });
+        if (!note || note.id !== id) return;
+        set(state => ({ treeData: renameNode(state.treeData, id, noteName(note.title)) }));
+      });
     },
 
     deleteNode: (id) => {
@@ -876,24 +876,21 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
         indexJobPollTimers.delete(id);
       }
       set((state) => ({ treeData: updateNodeIndexStatus(state.treeData, id, "indexing") }));
+      const epoch = workspaceEpoch;
+      const active = () => epoch === workspaceEpoch && Boolean(findFileById(get().treeData, id));
       void reindexNoteRequest(id)
-        .then(({ note, job }) => {
-          const current = get();
-          set({
-            fileContents: { ...current.fileContents, [note.id]: note.content },
-            treeData: replaceNoteRecordInTree(current.treeData, note),
-          });
-          persistLocalCurrentState();
-
+        .then(({ job }) => {
+          if (!active()) return;
           let attempts = 0;
           const pollJob = () => {
             void listIndexJobs(id)
               .then((jobs) => {
+                if (!active()) return;
                 const currentJob = jobs.find((candidate) => candidate.id === job.id) ?? jobs[0];
                 if (!currentJob) return;
                 if (currentJob.status === "success") {
                   indexJobPollTimers.delete(id);
-                  set((state) => ({ treeData: updateNodeIndexStatus(state.treeData, id, "indexed") }));
+                  if (!localNoteEdits.has(id)) set((state) => ({ treeData: updateNodeIndexStatus(state.treeData, id, "indexed") }));
                   persistLocalCurrentState();
                   return;
                 }
@@ -911,6 +908,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
                 }
               })
               .catch(() => {
+                if (!active()) return;
                 attempts += 1;
                 if (attempts < 45) {
                   indexJobPollTimers.set(id, window.setTimeout(pollJob, 1000));
@@ -920,6 +918,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           pollJob();
         })
         .catch((error) => {
+          if (!active()) return;
           set((state) => ({
             treeData: updateNodeIndexStatus(state.treeData, id, "failed"),
             workspaceError: error instanceof Error ? error.message : "重新索引失败",
@@ -928,22 +927,36 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
     },
 
     restoreNoteVersion: async (noteId, versionId) => {
-      set({ noteSaveState: noteSaveState("saving") });
-      try {
-        const note = await restoreNoteVersionRequest(noteId, versionId);
-        const current = get();
-        set({
-          selectedFileId: note.id,
-          fileContents: { ...current.fileContents, [note.id]: note.content },
-          treeData: replaceNoteRecordInTree(current.treeData, note),
-          noteSaveState: noteSaveState("saved"),
-        });
-        persistLocalCurrentState();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "恢复历史版本失败";
-        set({ noteSaveState: noteSaveState("error", message) });
-        throw error;
+      const { hydratedUserId, fileContents } = get();
+      const epoch = workspaceEpoch;
+      const content = fileContents[noteId];
+      const current = () => epoch === workspaceEpoch && hydratedUserId === get().hydratedUserId &&
+        content !== undefined && get().fileContents[noteId] === content && Boolean(findFileById(get().treeData, noteId));
+      const edit = localNoteEdits.get(noteId);
+      const priorConflict = get().noteSaveStates[noteId]?.conflict;
+      const interrupted = "正文已变化或尚未同步，请检查当前内容后再恢复。";
+      if (!current()) throw new Error(interrupted);
+      clearScheduledNoteSave(noteId);
+      await noteSavesInFlight.get(noteId);
+      if (!current()) throw new Error(interrupted);
+      if (edit && localNoteEdits.get(noteId) === edit) {
+        await persistNoteContent(noteId, content);
       }
+      await enqueueNoteMutation(noteId, async () => {
+        const base = findFileById(get().treeData, noteId)?.contentHash;
+        if (!current() || !base || localNoteEdits.has(noteId) || noteCreationRequests.has(noteId) ||
+            get().noteSaveStates[noteId]?.conflict !== priorConflict) throw new Error(interrupted);
+        const note = await restoreNoteVersionRequest(noteId, versionId, base);
+        // Typing while the request was in flight still refers to the pre-restore
+        // text. Keep it on that base so normal conflict handling preserves both.
+        if (!current() || note.id !== noteId || localNoteEdits.has(noteId)) return;
+        set(state => ({
+          fileContents: { ...state.fileContents, [noteId]: note.content },
+          treeData: replaceNoteRecordInTree(state.treeData, note),
+        }));
+        setNoteSaveState(noteId, noteSaveState("saved"));
+        persistLocalCurrentState();
+      });
     },
 
     moveNode: (id, parentId) => {
@@ -1010,7 +1023,6 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
           set((state) => ({
             treeData: updateFileMetadata(state.treeData, id, {
               favorite: note.isFavorite,
-              ...(note.updatedAt ? { updatedAt: note.updatedAt } : {}),
             }),
           }));
         }
@@ -1030,22 +1042,17 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
         treeData: updateFileMetadata(state.treeData, id, { tags: normalized }),
       }));
       persistLocalCurrentState();
-      void updateNote(id, {
-        tags: normalized,
-        source: "manual_edit",
-        changeSummary: "更新标签",
-      })
-        .then((note) => {
-          const current = get();
-          set({ treeData: replaceNoteRecordInTree(current.treeData, note) });
-          persistLocalCurrentState();
-        })
-        .catch((error) => {
-          set((state) => ({
-            treeData: updateFileMetadata(state.treeData, id, { tags: previousTags }),
-            workspaceError: error instanceof Error ? error.message : "更新标签失败",
-          }));
-        });
+      runWorkspaceOperation(`tags:${id}`, id, '更新标签', active => enqueueNoteMutation(id, async () => {
+        if (!active()) return null;
+        try {
+          return await updateNote(id, { tags: normalized, source: "manual_edit", changeSummary: "更新标签" });
+        } catch (error) {
+          if (active()) set(state => ({ treeData: updateFileMetadata(state.treeData, id, { tags: previousTags }) }));
+          throw error;
+        }
+      }), note => {
+        if (note?.id === id) set(state => ({ treeData: updateFileMetadata(state.treeData, id, { tags: note.tags }) }));
+      });
     },
   };
   return { actions, noteSavesInFlight, noteOpenRequests, localNoteEdits, noteSaveState, get localStateCheckpoint() { return localStateCheckpoint; }, persistLocalCurrentState, clearScheduledNoteSave, readOpenedNote, flushOfflineNoteQueue, syncNoteContentBeforeAiEdit, syncKnowledgeBeforeBackup, loadTrash, loadStructuredWorkspace, reset };

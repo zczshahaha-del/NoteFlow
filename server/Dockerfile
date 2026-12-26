@@ -5,7 +5,9 @@ WORKDIR /app
 COPY requirements.lock .
 RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
-COPY . .
+COPY alembic.ini ./
+COPY alembic/ ./alembic/
+COPY app/ ./app/
 
 EXPOSE 8080
 

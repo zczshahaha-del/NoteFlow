@@ -55,7 +55,7 @@ class ChatReplyRetryTest(unittest.IsolatedAsyncioTestCase):
             await agent_runtime.finish_agent_run(user_id="u", session_id="s", run_id=state["run_id"], status="failed", answer="部分回答", error_message="连接中断")
         assistant = database.added[-1]
         self.assertEqual(assistant.text, "部分回答")
-        self.assertEqual(assistant.metadata_json, {"retryOfRunId": "old-run", "replyState": "failed", "replyError": "连接中断"})
+        self.assertEqual(assistant.metadata_json, {"retryOfRunId": "old-run", "memoryEnabled": False, "replyState": "failed", "replyError": "连接中断"})
 
     async def test_cancelled_run_cannot_persist_a_late_reply(self):
         engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)

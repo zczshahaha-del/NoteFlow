@@ -2141,6 +2141,20 @@
         "title": "RestorePreviewRevisionPayload",
         "type": "object"
       },
+      "RestoreVersionPayload": {
+        "properties": {
+          "expectedContentHash": {
+            "minLength": 1,
+            "title": "Expectedcontenthash",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expectedContentHash"
+        ],
+        "title": "RestoreVersionPayload",
+        "type": "object"
+      },
       "RevisePreviewPayload": {
         "properties": {
           "instruction": {
@@ -16363,6 +16377,16 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RestoreVersionPayload"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {

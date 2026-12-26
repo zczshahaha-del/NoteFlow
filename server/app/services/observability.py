@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from app.observability.context import new_trace_id, structured_log, trace_scope
+from app.observability.context import log_failure, new_trace_id, structured_log, trace_scope
 
 logger = logging.getLogger("noteflow.http")
 
@@ -169,7 +169,7 @@ async def report_runtime_metrics():
         try:
             log_runtime_metrics()
         except Exception:
-            logger.exception("Cannot report runtime metrics")
+            log_failure(logger, "runtime_metrics_failed")
 
 
 def install_observability(app: FastAPI) -> None:
@@ -186,10 +186,11 @@ def install_observability(app: FastAPI) -> None:
             try:
                 response = await call_next(request)
             except Exception:
-                duration_ms = (time.perf_counter() - started) * 1000
-                record_metric("api", "request", status="failed", duration_ms=duration_ms)
-                structured_log(logger, logging.ERROR, "http_request_failed", method=request.method, path=request.url.path, durationMs=round(duration_ms, 2))
-                raise
+                # Do not rethrow a handled failure to the ASGI server. Its default
+                # exception logger would print the raw driver error a second time.
+                log_failure(logger, "http_request_failed", method=request.method,
+                            route=getattr(request.scope.get("route"), "path", "unmatched"))
+                response = _error_response(request, 500, "服务器暂时无法完成请求", "INTERNAL_ERROR")
 
         duration_ms = (time.perf_counter() - started) * 1000
         route = getattr(request.scope.get("route"), "path", "unmatched")
@@ -235,12 +236,6 @@ def install_observability(app: FastAPI) -> None:
         fields = [".".join(str(part) for part in item.get("loc", [])[1:]) for item in error.errors()]
         suffix = f": {', '.join(item for item in fields if item)}" if fields else ""
         return _error_response(request, 422, f"请求参数有误{suffix}", "VALIDATION_ERROR")
-
-    @app.exception_handler(Exception)
-    async def handle_unexpected_error(request: Request, error: Exception):
-        logger.exception("unhandled request error", exc_info=error)
-        return _error_response(request, 500, "服务器暂时无法完成请求", "INTERNAL_ERROR")
-
 
 async def architecture_snapshot(*, processes=1, reserve=10):
     """Internal aggregate diagnostics only. No prompts, account keys or filenames."""

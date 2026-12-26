@@ -407,6 +407,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
         };
         set(current => ({ chatMessages: current.chatMessages.map(message =>
           message.id === assistantMsg.id ? { ...message, replyRequest } : message) }));
+        let turnMemoryEnabled = replyRequest.memoryEnabled;
         const toolActionTasks: Promise<void>[] = [];
 
           const handleAgentToolAction = async (action: AgentToolAction) => {
@@ -544,7 +545,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
             try {
               await get().flushEditPreviewDraft(editId);
               if (get().hydratedUserId !== actionOwnerId) return;
-              const nextPreview = await reviseEditPreview(editId, instruction, isMemoryEnabled());
+              const nextPreview = await reviseEditPreview(editId, instruction, turnMemoryEnabled && isMemoryEnabled());
               if (get().hydratedUserId !== actionOwnerId) return;
               set((current) => ({
                 ...(current.activeEditPreview?.id === startingPreviewId && (!startingPreviewId || startingPreviewId === editId) ? {
@@ -645,7 +646,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
                 selectedText,
                 instruction,
                 keepStyle: true,
-                memoryEnabled: isMemoryEnabled(),
+                memoryEnabled: turnMemoryEnabled && isMemoryEnabled(),
               });
               set((current) => ({
                 centerMode: "edit",
@@ -726,6 +727,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
           onAgentSession: (session) => {
             if (!isCurrentReply()) return;
             generationRunId = session.runId;
+            if (session.memoryEnabled === false) turnMemoryEnabled = false;
             set((current) => ({
               agentSessionId: session.sessionId,
               agentTask: {

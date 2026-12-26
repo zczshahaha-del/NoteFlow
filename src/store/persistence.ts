@@ -39,7 +39,7 @@ function scopedDraftKey(userId: string, noteId: string, scope = noteJournalScope
   return `${scopedDraftPrefix(userId)}${scope}:${noteId}`;
 }
 interface NoteEditBase { updatedAt: string | null; contentHash: string | null }
-interface PendingNoteEdit extends NoteEditBase { content: string }
+export interface PendingNoteEdit extends NoteEditBase { content: string }
 interface RecoverableNoteEdit extends PendingNoteEdit { noteId: string; scope: string }
 
 function pendingEdit(value: unknown): PendingNoteEdit | null {

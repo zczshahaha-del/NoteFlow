@@ -5,7 +5,9 @@ WORKDIR /app
 COPY package*.json ./
 RUN npm ci
 
-COPY . .
+COPY index.html tsconfig.json vite.config.ts ./
+COPY src/ ./src/
+COPY public/ ./public/
 ARG NOTEFLOW_BASE_PATH=/
 ENV NOTEFLOW_BASE_PATH=${NOTEFLOW_BASE_PATH}
 RUN npm run build \

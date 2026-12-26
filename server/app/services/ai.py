@@ -10,6 +10,7 @@ from typing import AsyncIterator
 import httpx
 
 from app.services.prompt_templates import render_prompt
+from app.services.runtime_errors import IncompleteStream
 from app.config import cfg
 from app.services.ai_cache import (
     ai_cache_key,
@@ -26,6 +27,10 @@ logger = logging.getLogger(__name__)
 
 ERR_NOT_CONFIGURED = "DeepSeek API Key is not configured on server"
 ERR_RATE_LIMITED = "AI_RATE_LIMITED"
+
+# Older entries may contain a prefix cached on a clean but premature EOF.
+CHAT_STREAM_CACHE = "stream-chat-v2"
+NOTE_STREAM_CACHE = "stream-note-v2"
 
 MAX_DOC_RUNES = 12000
 MAX_HISTORY = 8
@@ -187,14 +192,19 @@ async def _stream_deepseek(body: dict) -> AsyncIterator[dict]:
                     if not line.startswith("data:"):
                         continue
                     data_str = line[5:].strip()
-                    if not data_str or data_str == "[DONE]":
+                    if not data_str:
+                        continue
+                    if data_str == "[DONE]":
                         return
                     try:
                         data = json.loads(data_str)
                     except json.JSONDecodeError:
-                        continue
+                        raise IncompleteStream() from None
+                    if not isinstance(data, dict) or "error" in data:
+                        raise IncompleteStream()
                     yield data
-                return
+                # HTTP EOF is not the provider's terminal SSE event.
+                raise IncompleteStream()
     raise ValueError(ERR_RATE_LIMITED if _is_rate_limit_response(429, last_error) else f"DeepSeek API error: {last_error}")
 
 
@@ -202,6 +212,36 @@ def _delta_text(chunk: dict) -> str:
     choice = (chunk.get("choices") or [{}])[0]
     delta = choice.get("delta") or {}
     return str(delta.get("content") or "")
+
+
+async def _checked_text_stream(body: dict) -> AsyncIterator[dict]:
+    """Publish stop only after both a normal finish reason and the wire terminator."""
+    terminal = None
+    has_text = False
+    async with aclosing(_stream_deepseek(body)) as chunks:
+        async for chunk in chunks:
+            choices = chunk.get("choices")
+            if choices == [] and isinstance(chunk.get("usage"), dict):
+                continue
+            if terminal is not None or not isinstance(choices, list) or len(choices) != 1:
+                raise IncompleteStream()
+            choice = choices[0]
+            if not isinstance(choice, dict) or not isinstance(choice.get("delta"), dict):
+                raise IncompleteStream()
+            text = choice["delta"].get("content")
+            if text is not None and not isinstance(text, str):
+                raise IncompleteStream()
+            has_text = has_text or bool(text and text.strip())
+            reason = choice.get("finish_reason")
+            if reason is None:
+                yield chunk
+            elif reason == "stop":
+                terminal = chunk
+            else:
+                raise IncompleteStream(reason)
+    if terminal is None or not has_text:
+        raise IncompleteStream()
+    yield terminal
 
 
 async def stream_chat(payload: ChatRequest) -> AsyncIterator[dict]:
@@ -217,7 +257,7 @@ async def stream_chat(payload: ChatRequest) -> AsyncIterator[dict]:
         max_tokens=max_tokens,
         temperature=temperature,
     )
-    cache_key = ai_cache_key("stream-chat", body)
+    cache_key = ai_cache_key(CHAT_STREAM_CACHE, body)
     cached = await get_cached_ai_text(cache_key)
     if cached is not None:
         record_provider_usage("deepseek", "chat", cache_hit=True)
@@ -239,7 +279,7 @@ async def stream_chat(payload: ChatRequest) -> AsyncIterator[dict]:
         parts: list[str] = []
         started = asyncio.get_running_loop().time()
         try:
-            async with aclosing(_stream_deepseek(body)) as chunks:
+            async with aclosing(_checked_text_stream(body)) as chunks:
                 async for chunk in chunks:
                     text = _delta_text(chunk)
                     if text:
@@ -333,7 +373,7 @@ async def stream_note_generate(req: NoteGenerateRequest) -> AsyncIterator[dict]:
         max_tokens=max_tokens,
         temperature=temperature,
     )
-    cache_key = ai_cache_key("stream-note", body)
+    cache_key = ai_cache_key(NOTE_STREAM_CACHE, body)
     cached = await get_cached_ai_text(cache_key)
     if cached is not None:
         yield cached_delta(cached)
@@ -351,9 +391,10 @@ async def stream_note_generate(req: NoteGenerateRequest) -> AsyncIterator[dict]:
             return
 
         parts: list[str] = []
-        async for chunk in _stream_deepseek(body):
-            text = _delta_text(chunk)
-            if text:
-                parts.append(text)
-            yield chunk
+        async with aclosing(_checked_text_stream(body)) as chunks:
+            async for chunk in chunks:
+                text = _delta_text(chunk)
+                if text:
+                    parts.append(text)
+                yield chunk
         await set_cached_ai_text(cache_key, "".join(parts).strip())

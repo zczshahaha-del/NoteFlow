@@ -48,7 +48,7 @@ try {
   });
   fixtureCreated = true;
 
-  await jsonRequest(`/api/notes/${encodeURIComponent(fixtureId)}`, {
+  const updated = await jsonRequest(`/api/notes/${encodeURIComponent(fixtureId)}`, {
     method: "PUT",
     headers,
     body: JSON.stringify({
@@ -80,7 +80,7 @@ try {
 
   const restoredData = await jsonRequest(
     `/api/notes/${encodeURIComponent(fixtureId)}/versions/${encodeURIComponent(versionsData.versions[0].id)}/restore`,
-    { method: "POST", headers }
+    { method: "POST", headers, body: JSON.stringify({ expectedContentHash: updated.note.contentHash }) }
   );
   if (!restoredData.note?.content?.includes(query) || restoredData.note.content.includes("第二版内容")) {
     throw new Error("version restore did not restore the expected content");

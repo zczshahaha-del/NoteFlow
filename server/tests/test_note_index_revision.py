@@ -69,7 +69,7 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         await self.drain()
         async with S() as s:
             version = await s.scalar(select(NoteVersion.id).where(NoteVersion.note_id == self.key, NoteVersion.content == A))
-        await notes.restore_note_version(self.key, version, self.user)
+        await notes.restore_note_version(self.key, version, notes.RestoreVersionPayload(expectedContentHash=notes._content_hash(B)), self.user)
         await self.check_result()
 
     async def test_return_to_cancelled_version(self):

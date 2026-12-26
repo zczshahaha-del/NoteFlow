@@ -20,7 +20,7 @@ class ChatAnswerPolicyTest(unittest.IsolatedAsyncioTestCase):
         async def stream(body):
             self.bodies.append(body)
             yield {"choices": [{"delta": {"content": "一"}}]}
-            yield {"choices": [{"delta": {"content": "二"}}]}
+            yield {"choices": [{"delta": {"content": "二"}, "finish_reason": "stop"}]}
 
         self.enterContext(patch("app.services.ai._stream_deepseek", stream))
         self.output = {"primary_intent": "general_chat", "confidence": 0.97, "direct_answer": True}

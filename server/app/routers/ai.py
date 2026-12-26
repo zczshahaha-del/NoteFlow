@@ -16,7 +16,7 @@ from app.services.ai import stream_note_generate
 from app.services.ai_application import AIApplicationService
 from app.services.draft_trace import DraftRunLink, draft_checkpoint, draft_stage
 from app.services.prompts import NoteGenerateRequest
-from app.services.runtime_errors import public_error_message
+from app.services.runtime_errors import IncompleteStream, public_error_message
 from app.agent.sse import encode_event
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,8 @@ async def generate_note(
                             yield _sse_format(chunk)
                     if not trace["outputChars"]:
                         trace["errorType"] = "EmptyModelResponse"
+            except IncompleteStream as e:
+                yield _sse_format(_stream_error_event(str(e), e.code))
             except ValueError as e:
                 if "not configured" in str(e).lower():
                     yield _sse_format(_stream_error_event("AI 服务还没有配置好，暂时不能生成回复。", "ai_not_configured"))

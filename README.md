@@ -45,37 +45,15 @@ python3 scripts/run_release_acceptance.py --base-url http://127.0.0.1:8080
 - 用户 ID 使用字符串，新建后端数据表时应继续保持为 `String(64)`。
 - 现有的 `knowledge_bases` JSON 快照仅用于迁移旧客户端数据；当前生效的数据模型是结构化笔记。
 
-## Docker 部署
+## Docker 生产部署
 
-创建 Docker 环境配置：
+生产入口是 `deploy/production.py`。使用支持 `!override` 与 `!reset` 的 Docker Compose 和 Python 3。基础 Compose 仅供本机开发，端口只绑定回环地址。生产配置缺少覆盖文件时 API 拒绝启动。
 
-```bash
-cp server/.env.example server/.env
-nano server/.env
-```
-
-至少需要配置：
-
-```env
-JWT_SECRET=replace_with_a_long_random_secret
-ENVIRONMENT=production
-AUTH_COOKIE_SECURE=true
-DEEPSEEK_API_KEY=your_deepseek_api_key_here
-POSTGRES_PASSWORD=replace_with_postgres_password
-AI_RATE_LIMIT_PER_MINUTE=30
-```
-
-启动应用：
-
-```bash
-docker compose up -d --build
-```
-
-访问：
-
-```text
-http://your-server-ip/
-```
+1. 首次安装时在项目根目录的 `.env` 设置 `ENVIRONMENT=production` 和独立随机的 `POSTGRES_PASSWORD`。可用 `openssl rand -hex 32` 生成。保留现有实例的项目名、数据库名、用户、密码、卷和密钥，勿覆盖已有文件。子路径部署另设 `NOTEFLOW_BASE_PATH=/noteflow/`。
+2. 首次安装时用 `server/.env.example` 创建 `server/.env`。设置 `ENVIRONMENT=production`、`AUTH_COOKIE_SECURE=true` 和单独随机生成的 `JWT_SECRET`。填写真实的 HTTPS 站点来源 `CORS_ORIGIN` 与包含访问路径的 `FRONTEND_BASE_URL`。按需接入邮件、模型和记忆服务，清空未使用的示例密钥。两份配置仅限维护账号读取。容器内数据库参数来自根目录配置。
+3. 执行 `python3 deploy/production.py check`。只解析两份 Compose，检查内部端口、前端监听、附件卷和安全设置，不启动容器。不要把展开的 Compose 配置贴到日志或工单。
+4. 按[发布与回退手册](docs/operations/production-rollout-runbook.md)完成备份和迁移演练。获得发布授权后才执行 `python3 deploy/production.py up`。该命令会再次预检，然后显式合并 `docker-compose.yml` 和 `docker-compose.prod.yml` 构建并启动。
+5. 仅由 HTTPS 反向代理访问本机 `127.0.0.1:3000`。按实际站点调整 `deploy/nginx-https.conf` 的证书和域名。证书申请期间的 HTTP 模板只提供 ACME 验证。已有外层代理须同步附件和导入两条例外规则。
 
 ## 本地开发
 
