@@ -60,5 +60,32 @@ try {
   store.setState({ hydratedUserId: 'other', treeData: [], fileContents: {}, selectedFileId: null });
   await reply(late, { note: record('late', '旧账号') });
   assert.deepEqual(store.getState().fileContents, {}, 'No old-user creation response');
-  console.log(JSON.stringify({ ok: true, actualStore: true, syntheticOnly: true, cases: 5 }));
+  seed([]);
+  store.setState({ hydratedUserId: "first-open", serverSyncReady: false });
+  const firstUrl = '/api/notes?scope=active&limit=200&includeContent=false&catalogVersion=v2-8';
+  store.getState().reloadWorkspace();
+  await reply(await request('/api/categories'), { categories: [], catalogVersion: "v2-8" });
+  const pageRequest = requests.find(r => !r.used && r.url.startsWith('/api/notes?scope=active'));
+  assert.ok(pageRequest);
+  pageRequest.used = true;
+  await reply(pageRequest, { notes: [record('first', undefined)], nextCursor: "next", snapshotVersion: "v2-8" });
+  assert.equal(store.getState().treeData[0]?.id, 'first', 'First page is usable before the second responds');
+  assert.equal(pageRequest.url, firstUrl);
+  assert.equal(store.getState().serverSyncReady, false);
+  store.getState().setSelectedFileId('first');
+  await reply(await request('/api/notes/first'), { note: record('first', '首篇正文') });
+  assert.equal(store.getState().fileContents.first, '首篇正文');
+  assert.equal(Object.keys(localStorage).filter(k => k.includes('first-open') && k.includes('tree-data')).length, 0);
+  store.getState().updateFileContent('first', '翻页时输入');
+  const next = await request(firstUrl + '&cursor=next');
+  next.resolve(new Response('{}', {status: 409}));
+  await reply(await request('/api/categories'), { categories: [], catalogVersion: "v2-9" });
+  await reply(await request(firstUrl.replace('v2-8','v2-9')), { notes: [record('first', undefined), record('second', undefined)], snapshotVersion: "v2-9" });
+  assert.equal(store.getState().fileContents.first, '翻页时输入');
+  assert.equal(store.getState().selectedFileId, 'first');
+  assert.equal(store.getState().treeData.length, 2, 'Retry discards stale pages');
+  await reply(requests.findLast(r => r.url === '/api/knowledge-base' && r.method === 'DELETE'), {});
+  assert.equal(store.getState().serverSyncReady, true);
+
+  console.log(JSON.stringify({ ok: true, actualStore: true, syntheticOnly: true, cases: 6 }));
 } finally { await vite.close(); dom.window.close(); }

@@ -12,6 +12,16 @@ from app.repositories.base import Repository, require_user_id
 
 
 class NoteRepository(Repository):
+    async def catalog_version(self, user_id: str) -> str | None:
+        from sqlalchemy import text
+        owner = require_user_id(user_id)
+        if self.session.bind.dialect.name != "postgresql":
+            return None
+        version = await self.session.scalar(text(
+            "SELECT revision FROM note_catalog_versions WHERE user_id = :owner"
+        ), {"owner": owner})
+        return f"v2-{version or 0}"
+
     async def get_by_creation_key(self, user_id: str, idempotency_key: str) -> Note | None:
         user_id = require_user_id(user_id)
         return await self.session.scalar(

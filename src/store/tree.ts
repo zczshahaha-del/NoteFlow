@@ -214,7 +214,7 @@ export function buildTreeFromRecords(
       ? categoryNodes.get(category.parentId)
       : null;
     if (parent) {
-      parent.children = [...(parent.children ?? []), node];
+      (parent.children ??= []).push(node);
     } else {
       roots.push(node);
     }
@@ -247,7 +247,7 @@ export function buildTreeFromRecords(
       ? categoryNodes.get(note.categoryId)
       : null;
     if (parent) {
-      parent.children = [...(parent.children ?? []), node];
+      (parent.children ??= []).push(node);
     } else {
       roots.push(node);
     }

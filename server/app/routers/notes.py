@@ -269,10 +269,14 @@ async def list_categories(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
-        categories = await NoteRepository(session).list_categories(user.id, include_deleted=includeDeleted)
+        if session.bind.dialect.name == "postgresql":
+            await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+        repo = NoteRepository(session)
+        version = await repo.catalog_version(user.id)
+        categories = await repo.list_categories(user.id, include_deleted=includeDeleted)
         parents, preview = visible_parents(categories)
         return {"categories": [{**_category_out(c), "parentId": parents[c.id]} for c in categories],
-                "repairPreview": preview}
+                "repairPreview": preview, "catalogVersion": version}
 
 
 @router.post("/categories")
@@ -351,16 +355,17 @@ async def list_notes(
     scope: Literal["active", "trash"] | None = None,
     limit: int | None = None,
     cursor: str | None = None,
+    catalogVersion: str | None = None,
 ):
     async with AsyncSessionLocal() as session:
-        if scope is not None or limit is not None or cursor is not None:
+        if scope is not None or limit is not None or cursor is not None or catalogVersion is not None:
             from app.services.note_pages import page, SnapshotChanged
             if (limit is not None and not 1 <= limit <= 500) or includeDeleted:
                 raise HTTPException(400, "invalid page options")
             await session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             try:
                 return await page(NoteRepository(session), user.id, scope or "active", limit or 200,
-                                  cursor, includeContent, _note_out, _category_out)
+                                  cursor, includeContent, _note_out, _category_out, catalogVersion)
             except ValueError:
                 raise HTTPException(400, "invalid cursor")
             except SnapshotChanged:

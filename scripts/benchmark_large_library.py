@@ -77,8 +77,10 @@ async def benchmark(count: int, repeats: int, overflow="") -> dict:
         fixture_created = True
         with patch.dict(app.dependency_overrides, {get_current_user: lambda: user}):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://bench") as client:
+                catalog = (await client.get("/api/categories")).json()["catalogVersion"]
                 for name, url, includes_content in (
-                    ("firstPage", "/api/notes?scope=active&limit=200&includeContent=false", False),
+                    ("firstPage", f"/api/notes?scope=active&limit=200&includeContent=false&catalogVersion={catalog}", False),
+                    ("legacyFirstPage", "/api/notes?scope=active&limit=200&includeContent=false", False),
                     ("metadataList", "/api/notes?includeDeleted=true&includeContent=false", False),
                     ("legacyFullList", "/api/notes?includeDeleted=true", True),
                 ):
@@ -89,7 +91,7 @@ async def benchmark(count: int, repeats: int, overflow="") -> dict:
                         latencies.append((time.perf_counter() - start) * 1000)
                         response.raise_for_status()
                     rows = response.json()["notes"]
-                    assert len(rows) == (min(count, 200) if name == "firstPage" else count) and all(("content" in r) == includes_content for r in rows)
+                    assert len(rows) == (min(count, 200) if name in ("firstPage", "legacyFirstPage") else count) and all(("content" in r) == includes_content for r in rows)
                     result[name] = {**_stats(latencies), "responseBytes": len(response.content)}
                 detail = await client.get(f"/api/notes/{target_id}")
                 assert marker in detail.json()["note"]["content"]

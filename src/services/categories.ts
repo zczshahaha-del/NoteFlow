@@ -17,11 +17,14 @@ export interface CategoryPayload {
   sortOrder?: number;
 }
 
-export async function listCategories(): Promise<NoteCategoryRecord[]> {
+export async function categoryCatalog() {
   const response = await apiFetch("/api/categories");
   if (!response.ok) throw new Error(await readApiError(response));
-  const data = await readApiJson<{ categories: NoteCategoryRecord[] }>(response);
-  return data.categories;
+  return readApiJson<{ categories: NoteCategoryRecord[]; catalogVersion?: string }>(response);
+}
+
+export async function listCategories(): Promise<NoteCategoryRecord[]> {
+  return (await categoryCatalog()).categories;
 }
 
 export async function createCategory(
