@@ -68,6 +68,13 @@ jobs:
             server.tests.test_note_index_revision server.tests.test_architecture_db server.tests.test_bm25_cache \
             server.tests.test_database_integration.DatabaseIntegrationTest.test_background_index_releases_connection_and_fences_stale_results
           python scripts/export_current_baseline.py --openapi-only --check
+      - name: Rehearse release upgrade, publication, restore and rollback
+        env:
+          NOTEFLOW_RUN_DB_TESTS: 1
+        run: |
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          git fetch --no-tags --depth=1 origin refs/tags/v1.0.3
+          python scripts/rehearse_release.py
       - name: Stop the test database
         if: always()
         run: |

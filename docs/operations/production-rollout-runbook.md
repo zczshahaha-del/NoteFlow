@@ -17,7 +17,7 @@
 ## 停写、备份与迁移
 
 1. 提醒用户同步，进入维护状态，排空请求。停掉所有旧 API、内嵌任务循环、独立脚本和其他写入者。先按[灾备手册](memory-and-disaster-recovery-runbook.md)停写并完成配对备份，恢复到隔离目标，核对正文、历史、记忆、附件读回和越权拒绝。失败则保持原服务版本，排查备份。
-2. 单一迁移执行者运行 `.venv/bin/python -m alembic -c server/alembic.ini current`，核对起点，运行 `.venv/bin/python -m alembic -c server/alembic.ini upgrade head`。检查版本为 `20261213_0015`，确认 `notes.search_revision`、章节和 RAG 发布字段、`uq_note_index_jobs_active_revision`、`memory_sources.engine_document_id` 以及 `memory_write_attempts` 的执行中账号唯一约束。保留历史任务和原哈希。应用启动仍会检查迁移，先启动一个实例，不与迁移命令并行。
+2. 单一迁移执行者运行 `.venv/bin/python -m alembic -c server/alembic.ini current`，核对起点，运行 `.venv/bin/python -m alembic -c server/alembic.ini upgrade head`。核对 `alembic heads` 的唯一版本与数据库当前版本一致，确认 `notes.search_revision`、章节和 RAG 发布字段、`uq_note_index_jobs_active_revision`、`memory_sources.engine_document_id` 以及 `memory_write_attempts` 的执行中账号唯一约束。保留历史任务和原哈希。应用启动仍会检查迁移，先启动一个实例，不与迁移命令并行。
 3. 按单账号先盘点，再按预算补建。把 `CURSOR` 放在仅维护者可读的目录，按账号和批次分开。默认盘点上限 10,000 篇。以下写入示例允许 100 篇、向量预算为零，遇到需调用向量服务的笔记会暂停。
 
 ```bash
@@ -27,7 +27,9 @@
   --cursor-file "$CURSOR"
 ```
 
-续跑时再传 `--after-note-id "$(cat "$CURSOR")"`。`paused` 表示预算不足，已完成的批次仍有效。预算估算按请求文本的 UTF-8 长度加余量，不代表实际结算或整个服务的消费上限。补算前核对供应商、模型和授权额度。待后台任务排空后，从头只读复查 `missing`、`stale`、`unknown` 及向量缺失计数。历史失败行保留，单独核对是否已有当前成功版本。不得清空任务表。
+续跑时再传 `--after-note-id "$(cat "$CURSOR")"`。`paused` 表示预算不足，已完成的批次仍有效。预算估算按请求文本的 UTF-8 长度加余量，不代表实际结算或整个服务的消费上限。补算前核对供应商、模型和授权额度。待后台任务排空后，从头只读复查 `missing`、`stale`、`unknown` 及向量缺失计数。历史失败行保留，单独核对是否已有当前成功版本。不得清空任务表。停写后执行 `.venv/bin/python scripts/reconcile_note_indexes.py --verify-all` 做全库只读复查。必须从头扫描，退出码 2 表示存在未发布、陈旧或仍在执行的目标。即使缺项为零也要等发布完成，再在各账号抽查关键问题的笔记 ID、引用内容与正文哈希。未通过前保持维护状态。
+
+发布前在有 PostgreSQL 16、pgvector 和 v1.0.3 对应 Git 对象的测试机上，设置指向本机的独立测试库环境（DB_NAME 以 `_test` 结尾），执行 `NOTEFLOW_RUN_DB_TESTS=1 python scripts/rehearse_release.py`。它使用随机新库，验证两个合成账号从 0013 升级、零费用补建、空库和附件恢复、旧库重放一笔兼容修改、再次升级。生产增量不一定与旧版兼容，不能自动套用样本转换；外部记忆仍须按灾备手册做配对恢复。
 
 ## 容量与诊断
 

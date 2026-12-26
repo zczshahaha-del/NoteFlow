@@ -8,8 +8,17 @@ import tarfile
 from pathlib import PurePosixPath
 
 
+def pg_command(container, *, stdin=False):
+    # Only the synthetic rehearsal calls these helpers without Docker.
+    if container is None:
+        if os.getenv('PGHOST') != '127.0.0.1' or os.getenv('NOTEFLOW_RUN_DB_TESTS') != '1':
+            raise ValueError('local PostgreSQL requires the isolated test environment')
+        return []
+    return ['docker', 'exec', *(['-i'] if stdin else []), container]
+
+
 def query(container, user, database, sql):
-    command = ['docker', 'exec', container, 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1',
+    command = pg_command(container) + ['psql', '-XAt', '-v', 'ON_ERROR_STOP=1',
                '-U', user, '-d', database, '-c', sql]
     return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
 
