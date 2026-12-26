@@ -195,6 +195,7 @@ class Note(Base):
     index_status: Mapped[str] = mapped_column("index_status", String(50), nullable=False, default="pending")
     index_version: Mapped[Optional[str]] = mapped_column("index_version", String(128), nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column("idempotency_key", String(160), nullable=True)
+    creation_digest: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column("created_at", DateTime, default=datetime.utcnow)
     updated_at: Mapped[datetime] = mapped_column("updated_at", DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     deleted_at: Mapped[Optional[datetime]] = mapped_column("deleted_at", DateTime, nullable=True)

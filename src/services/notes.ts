@@ -10,6 +10,7 @@ export interface NoteRecord {
   tags: string[];
   content: string;
   contentHash: string;
+  creationContentHash?: string;
   isPinned: boolean;
   isFavorite: boolean;
   indexStatus: string;

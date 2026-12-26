@@ -11,14 +11,13 @@ from app.repositories.base import Repository, require_user_id
 
 
 class NoteRepository(Repository):
-    async def get_active_by_idempotency_key(self, user_id: str, idempotency_key: str) -> Note | None:
+    async def get_by_creation_key(self, user_id: str, idempotency_key: str) -> Note | None:
         user_id = require_user_id(user_id)
         return await self.session.scalar(
             select(Note)
             .where(
                 Note.user_id == user_id,
                 Note.idempotency_key == idempotency_key,
-                Note.deleted_at.is_(None),
             )
             .limit(1)
         )

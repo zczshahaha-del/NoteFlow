@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
+
+from sqlalchemy.exc import IntegrityError
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -493,41 +496,74 @@ async def build_global_note_context(
         }
 
 
+def _creation_digest(payload: NotePayload) -> str:
+    # Hash normalized creation fields only. A later PUT cannot change this receipt.
+    fields = payload.model_dump(exclude={"idempotencyKey"})
+    fields["title"] = _clean_title(payload.title)
+    return _content_hash(json.dumps(fields, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
+
+
+def _creation_result(note: Note, payload: NotePayload, digest: str) -> dict:
+    if note.deleted_at:
+        raise HTTPException(410, "这篇笔记已移入回收站，请从回收站恢复。")
+    if note.creation_digest is None:
+        # Old rows: only replay an exact match, never infer an earlier intent.
+        current = NotePayload(id=note.id if payload.id else None, title=note.title, content=note.content,
+                              tags=note.tags, summary=note.summary, categoryId=note.category_id,
+                              isPinned=note.is_pinned, isFavorite=note.is_favorite)
+        actual = _creation_digest(current)
+    else:
+        actual = note.creation_digest
+    if actual != digest:
+        raise HTTPException(409, "创建请求与先前内容不一致，请核对已有笔记。")
+    return {"note": {**_note_out(note), "creationContentHash": _content_hash(payload.content)}}
+
+
 @router.post("/notes")
 async def create_note(
     payload: NotePayload,
     user: CurrentUser = Depends(get_current_user),
 ):
+    key = (payload.idempotencyKey or "").strip() or None
+    if (key and len(key) > 160) or (payload.id and len(payload.id) > 64):
+        raise HTTPException(422, "笔记或请求标识过长。")
+    digest = _creation_digest(payload) if key else None
     async with AsyncSessionLocal() as session:
         if payload.categoryId:
             await lock_directory(session, user.id)
+        repository = NoteRepository(session)
+        if key:
+            existing = await repository.get_by_creation_key(user.id, key)
+            if existing:
+                return _creation_result(existing, payload, digest)
         await _ensure_category(session, user.id, payload.categoryId)
-        idempotency_key = (payload.idempotencyKey or "").strip()[:160] or None
-        if idempotency_key:
-            existing = await NoteRepository(session).get_active_by_idempotency_key(
-                user.id, idempotency_key
-            )
-            if existing is not None:
-                return {"note": _note_out(existing)}
         note = Note(
-            id=(payload.id or random_id())[:64],
-            user_id=user.id,
-            title=_clean_title(payload.title),
-            category_id=payload.categoryId,
-            summary=payload.summary,
-            tags=payload.tags,
-            content=payload.content,
-            is_pinned=payload.isPinned,
-            is_favorite=payload.isFavorite,
-            index_status="pending",
-            idempotency_key=idempotency_key,
+            id=payload.id or random_id(), user_id=user.id, title=_clean_title(payload.title),
+            category_id=payload.categoryId, summary=payload.summary, tags=payload.tags,
+            content=payload.content, is_pinned=payload.isPinned, is_favorite=payload.isFavorite,
+            index_status="pending", idempotency_key=key, creation_digest=digest,
         )
-        session.add(note)
-        await session.flush()
+        try:
+            async with session.begin_nested():
+                session.add(note)
+                await session.flush()
+        except IntegrityError as error:
+            # An explicit client ID may collide on the PK first. Do not swallow
+            # errors from unrelated constraints, indexes or background writes.
+            name = getattr(error.orig.__cause__, "constraint_name", None)
+            if name != "uq_notes_user_idempotency" and not (name == "notes_pkey" and payload.id):
+                raise
+            if key:
+                winner = await repository.get_by_creation_key(user.id, key)
+                if winner:
+                    return _creation_result(winner, payload, digest)
+            raise HTTPException(409, "笔记标识冲突，请核对已有笔记。") from None
         await index_note_now(session, note)
-        await session.commit()
+        await session.flush()
         await session.refresh(note)
-        return {"note": _note_out(note)}
+        result = _creation_result(note, payload, digest) if key else {"note": _note_out(note)}
+        await session.commit()
+        return result
 
 
 @router.get("/notes/{note_id}")

@@ -253,6 +253,7 @@
 | `index_status` | `VARCHAR(50)` | 否 | 否 | `-` | `pending` |
 | `index_version` | `VARCHAR(128)` | 是 | 否 | `-` | `-` |
 | `idempotency_key` | `VARCHAR(160)` | 是 | 否 | `-` | `-` |
+| `creation_digest` | `VARCHAR(64)` | 是 | 否 | `-` | `-` |
 | `created_at` | `DATETIME` | 否 | 否 | `-` | `<function datetime.utcnow at 0x10a4fcaf0>` |
 | `updated_at` | `DATETIME` | 否 | 否 | `-` | `<function datetime.utcnow at 0x10a4fcc10>` |
 | `deleted_at` | `DATETIME` | 是 | 否 | `-` | `-` |

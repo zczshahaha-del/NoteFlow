@@ -343,10 +343,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
     if (remote.content !== localContent) {
       const fingerprint = await contentFingerprint(`${noteId}\n${baseVersion ?? remote.contentHash}\n${localContent}`);
       if (!ownsNote() || (!recovered && !isCurrentEdit())) return false;
-      const stamp = new Date().toLocaleString("zh-CN", {
-        month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-      }).replace(/[/:]/g, "-");
-      const suffix = `（同步冲突 ${stamp}）`;
+      const suffix = "（同步冲突）";
       copy = await createNote({
         title: remote.title.slice(0, 255 - suffix.length) + suffix,
         categoryId: remote.categoryId,
@@ -744,21 +741,19 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
         return;
       }
 
-      runWorkspaceOperation(`create:${node.id}`, node.id, '创建笔记', (active) => enqueueNoteMutation(node.id, () => active() && ownsCreation() ? createNote({
-        id: node.id,
-        title: titleFromNodeName(findFileById(get().treeData, node.id)?.name ?? node.name),
-        categoryId: findParentFolderId(get().treeData, node.id),
-        content: get().fileContents[node.id] ?? node.content ?? "",
-        idempotencyKey: `create:${ownerId}:${node.id}`,
-        summary: node.summary ?? null,
-        isPinned: Boolean(node.pinned),
-        isFavorite: Boolean(node.favorite),
-        tags: node.tags ?? [],
-      }) : Promise.resolve(null)), (note) => {
+      // Replaying a lost POST must not silently turn later input into a second creation.
+      const initial = {
+        id: node.id, title: titleFromNodeName(node.name), categoryId: parentId,
+        content: node.content ?? "", idempotencyKey: `create:${ownerId}:${node.id}`,
+        summary: node.summary ?? null, isPinned: Boolean(node.pinned),
+        isFavorite: Boolean(node.favorite), tags: [...(node.tags ?? [])],
+      };
+      runWorkspaceOperation(`create:${node.id}`, node.id, '创建笔记', (active) => enqueueNoteMutation(node.id,
+        () => active() && ownsCreation() ? createNote(initial) : Promise.resolve(null)), (note) => {
           if (!note || !ownsCreation() || note.id !== node.id) return;
           const current = get();
           const currentNode = findFileById(current.treeData, node.id)!;
-          const content = current.fileContents[node.id] ?? note.content;
+          const content = localNoteEdits.has(node.id) ? (current.fileContents[node.id] ?? note.content) : note.content;
           const merged = { ...note, content,
             title: currentNode.name !== node.name ? titleFromNodeName(currentNode.name) : note.title,
             indexStatus: content !== note.content ? 'outdated' : note.indexStatus };
@@ -771,7 +766,7 @@ export function createNoteSync(useAppStore: WorkspaceStore) {
             if (ownerId) clearLocalNoteContentIfMatches(ownerId, node.id, content);
             clearScheduledNoteSave(node.id); localNoteEdits.delete(node.id); setNoteSaveState(node.id, noteSaveState('saved'));
           } else {
-            advanceEditBase(node.id, note);
+            advanceEditBase(node.id, { updatedAt: note.updatedAt, contentHash: note.creationContentHash ?? note.contentHash });
             setNoteSaveState(node.id, noteSaveState('unsaved')); scheduleNoteSave(node.id, content);
           }
           if (noteCreationRequests.get(node.id) === creation) noteCreationRequests.delete(node.id);

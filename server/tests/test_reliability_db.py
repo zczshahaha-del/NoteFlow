@@ -111,3 +111,35 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
         await notes.delete_category(a, self.user)
         restored = await notes.restore_note(row["note"]["id"], self.user)
         self.assertIsNone(restored["note"]["categoryId"])
+
+    async def test_create_replay_lost_response_and_concurrency(self):
+        from app.models.db import NoteIndexJob
+        for explicit in (None, uuid4().hex):
+            payload = notes.NotePayload(id=explicit, title="X", content="A", idempotencyKey=uuid4().hex)
+            create = lambda: notes.create_note(payload, self.user)
+            first, second = await self.interleave(notes, "index_note_now", create, create)
+            self.assertEqual(first["note"]["id"], second["note"]["id"])
+            note_id = first["note"]["id"]
+            async with S() as db:
+                jobs = list(await db.scalars(select(NoteIndexJob).filter_by(note_id=note_id)))
+                self.assertEqual(len(jobs), 2)
+            await notes.update_note(note_id, notes.NoteUpdatePayload(title="Y", content="B"), self.user)
+            replay = (await create())["note"]
+            self.assertEqual(replay["content"], "B")
+            self.assertEqual(replay["creationContentHash"], first["note"]["contentHash"])
+
+    async def test_changed_create_intent_conflicts_without_overwrite(self):
+        payload = notes.NotePayload(title="A", content="text", idempotencyKey="create")
+        await notes.create_note(payload, self.user)
+        for change in (dict(title="B"), dict(content="edited"), dict(tags=["other"]), dict(id=uuid4().hex)):
+            with self.assertRaises(HTTPException) as err:
+                await notes.create_note(payload.model_copy(update=change), self.user)
+            self.assertEqual(err.exception.status_code, 409)
+
+    async def test_deleted_create_replay_is_explicit(self):
+        payload = notes.NotePayload(content="text", idempotencyKey="create")
+        row = await notes.create_note(payload, self.user)
+        await notes.delete_note(row["note"]["id"], self.user)
+        with self.assertRaises(HTTPException) as err:
+            await notes.create_note(payload, self.user)
+        self.assertEqual(err.exception.status_code, 410)
