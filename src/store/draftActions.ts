@@ -1,3 +1,4 @@
+import { isMemoryEnabled } from "../services/memories";
 import type { ChatMessage } from "../types";
 import { draftConversationIndex, updateDraftConversation } from "../utils/aiWritingFlow";
 import type { InternalAppState, WorkspaceStore } from "./workspaceTypes";
@@ -132,6 +133,7 @@ export function createDraftActions(useAppStore: WorkspaceStore, sync: NoteSync) 
         draftCommand: {
           id: `draft-command-${Date.now()}`,
           action,
+          memoryEnabled: isMemoryEnabled(),
           seed: state.activeDraftContext?.topic || state.draftSeed,
           feedback,
         },
@@ -165,7 +167,7 @@ export function createDraftActions(useAppStore: WorkspaceStore, sync: NoteSync) 
       if (!brief.title) return;
       set({ chatMessages: state.chatMessages.map(item => item.id === messageId ? {...item, draftCard:{...item.draftCard!,requestPending:true}} : item),
         draftCommand: { id: `draft-brief-${newChatMessageMetadata().id}`, action: "generate_outline", seed: state.draftSeed,
-        feedback: "", brief, messageId } });
+        memoryEnabled: isMemoryEnabled(), feedback: "", brief, messageId } });
     },
   };
   return { actions };

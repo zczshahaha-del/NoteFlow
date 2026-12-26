@@ -666,7 +666,7 @@ export default function AIDraftWorkspace() {
     }
   }, [draft]);
 
-  const createOutline = useCallback(async (feedbackText = "", topicOverride = "", submittedBrief?: DraftBrief, messageId?: string, expectedUpdatedAt?: string) => {
+  const createOutline = useCallback(async (feedbackText = "", topicOverride = "", submittedBrief?: DraftBrief, messageId?: string, expectedUpdatedAt?: string, allowMemory = true) => {
     const isFeedback = Boolean(feedbackText.trim());
     const currentDraftTopic = draft ? (draft.topic || draft.title || topic) : "";
     const cleanTopicValue = cleanTitle(
@@ -719,7 +719,7 @@ export default function AIDraftWorkspace() {
         includeExercises,
         extraRequest: smartRequirement,
         ...(draft ? { draftId: draft.id } : { checkpointId }),
-        memoryEnabled: isMemoryEnabled(),
+        memoryEnabled: allowMemory && isMemoryEnabled(),
         maxTokens: getMaxTokens(effectiveRequirements),
         temperature: 0.35,
         signal: controller.signal,
@@ -809,7 +809,7 @@ export default function AIDraftWorkspace() {
     editDraftBrief,
   ]);
 
-  const reviseDraftBody = useCallback(async (base: NoteDraftRecord, instruction: string, expectedUpdatedAt: string) => {
+  const reviseDraftBody = useCallback(async (base: NoteDraftRecord, instruction: string, expectedUpdatedAt: string, allowMemory: boolean) => {
     if (activeRequestRef.current) return;
     if (base.status !== "assembled" || !base.assembledContent.trim() || base.assembledContent.length > 32000) {
       setErrorText("这篇草稿暂时无法整篇改写，请保存为笔记后分段修改。");
@@ -827,7 +827,7 @@ export default function AIDraftWorkspace() {
         mode: "revise", draftId: base.id, topic: base.title, markdown: base.assembledContent,
         noteType: base.noteType, writingTone: base.writingTone, noteFormat: base.noteFormat,
         headingLevel: base.headingLevel, includeCode: base.includeCode, includeExercises: base.includeExercises,
-        extraRequest: instruction, memoryEnabled: isMemoryEnabled(), maxTokens: getMaxTokens(instruction),
+        extraRequest: instruction, memoryEnabled: allowMemory && isMemoryEnabled(), maxTokens: getMaxTokens(instruction),
         signal: controller.signal,
         onDelta: delta => { content += delta; },
         onFinishReason: reason => { finishReason = reason; },
@@ -892,7 +892,7 @@ export default function AIDraftWorkspace() {
         return;
       }
       if (draftCommand.action === "revise_body") {
-        if (draft && draftCommand.expectedUpdatedAt) void reviseDraftBody(draft, draftCommand.feedback, draftCommand.expectedUpdatedAt);
+        if (draft && draftCommand.expectedUpdatedAt) void reviseDraftBody(draft, draftCommand.feedback, draftCommand.expectedUpdatedAt, draftCommand.memoryEnabled);
         return;
       }
       if (draftCommand.draftId && draft?.sections.some(section => section.status !== "deleted" && section.content.trim())) {
@@ -906,6 +906,7 @@ export default function AIDraftWorkspace() {
         draftCommand.brief,
         draftCommand.messageId,
         draftCommand.expectedUpdatedAt,
+        draftCommand.memoryEnabled,
       );
     });
     return () => { canceled = true; };

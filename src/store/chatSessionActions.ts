@@ -492,6 +492,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
               draftCommand: {
                 id: `draft-command-${Date.now()}`,
                 action: action.action,
+                memoryEnabled: turnMemoryEnabled && isMemoryEnabled(),
                 draftId,
                 expectedUpdatedAt,
                 seed,

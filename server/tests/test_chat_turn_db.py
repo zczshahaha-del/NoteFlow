@@ -73,6 +73,23 @@ class ChatTurnDB(unittest.IsolatedAsyncioTestCase):
             self.jobs = list(await db.scalars(select(IntegrationOutbox).filter_by(user_id=self.user.id)))
         return start
 
+    async def test_follow_up_generation_requires_turn_and_account_permission(self):
+        from app.memory.context import MemoryContextService
+        from app.routers.ai import generate_note, NoteGeneratePayload
+
+        for account, requested, expected in [(True, False, 0), (True, True, 1), (False, True, 0)]:
+            async with AsyncSessionLocal.begin() as db:
+                await update_user_memory_enabled(db, self.user.id, account)
+            for mode in ("revise", "outline"):
+                with self.subTest(mode=mode, account=account, requested=requested), patch.object(
+                    MemoryContextService, "recall", AsyncMock(return_value=[])
+                ) as recall:
+                    await generate_note(NoteGeneratePayload(
+                        mode=mode, topic="教案", markdown="原始正文", extraRequest="精简",
+                        memoryEnabled=requested,
+                    ), self.user)
+                    self.assertEqual(recall.await_count, expected)
+
     async def test_single_turn_opt_out_prohibits_recall(self):
         start = await self.turn(memoryEnabled=False)
         self.assertEqual(self.run.status, "completed")
