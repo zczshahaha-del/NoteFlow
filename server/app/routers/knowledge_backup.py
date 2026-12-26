@@ -5,6 +5,7 @@ from fastapi.responses import Response
 from pydantic import ValidationError
 
 from app.deps import CurrentUser, get_current_user
+from app.services.attachment_policy import UnsupportedAttachment
 from app.services import backup_volumes as volumes_service
 from app.services.knowledge_backup import KnowledgeBackup, MAX_BACKUP_BYTES, export_knowledge, import_knowledge
 
@@ -51,6 +52,8 @@ async def restore_backup(request: Request, x_import_id: str = Header(..., patter
         backup = (volumes_service.assemble(user.id, x_import_id, raw) if commit
                   else KnowledgeBackup.model_validate_json(raw))
         result = await import_knowledge(user.id, backup, x_import_id)
+    except UnsupportedAttachment as exc:
+        raise HTTPException(415, detail=str(exc)) from None
     except ValidationError:
         raise HTTPException(422, detail="备份格式或引用关系不正确") from None
     except ValueError as exc:

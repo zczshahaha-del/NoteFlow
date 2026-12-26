@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -11,6 +10,9 @@ from pydantic import BaseModel, Field
 from app.database import AsyncSessionLocal
 from app.config import cfg
 from app.services.ai_budget import preview_request
+from app.services.note_write import (
+    NoteWriteError, check_note_version, content_hash, lock_writable_note, replace_note_content,
+)
 from app.services.agent_checkpoints import settle_linked_checkpoints
 from app.deps import CurrentUser, get_current_user, redis_rate_limit
 from app.models.db import (
@@ -19,7 +21,6 @@ from app.models.db import (
     NoteEditPreviewRevision,
     NoteIndexJob,
     NoteSection,
-    NoteVersion,
 )
 from app.repositories.edits import EditRepository
 from app.repositories.index_jobs import IndexJobRepository
@@ -116,7 +117,7 @@ def _note_out(note: Note) -> dict:
         "summary": note.summary,
         "tags": note.tags or [],
         "content": note.content or "",
-        "contentHash": hashlib.sha256((note.content or "").encode("utf-8")).hexdigest(),
+        "contentHash": content_hash(note.content),
         "isPinned": note.is_pinned,
         "isFavorite": note.is_favorite,
         "indexStatus": note.index_status,
@@ -600,18 +601,6 @@ async def _resolve_target(
     raise HTTPException(status_code=400, detail="请选中要修改的文字，或明确说明要修改哪一节、是否修改整篇笔记。")
 
 
-def _make_version(note: Note, preview: NoteEditPreview) -> NoteVersion:
-    return NoteVersion(
-        id=random_id(),
-        note_id=note.id,
-        user_id=note.user_id,
-        title=note.title,
-        content=note.content or "",
-        change_summary=f"AI 修改预览应用：{preview.instruction[:160]}",
-        source="ai_edit",
-    )
-
-
 def _replace_once(full_text: str, old: str, new: str) -> str:
     if not old:
         return full_text
@@ -726,7 +715,7 @@ async def _create_preview(payload, user, idempotency_key):
             status="preview",
             idempotency_key=idempotency_key or None,
             runtime="database",
-            source_content_hash=hashlib.sha256((note.content or "").encode()).hexdigest(),
+            source_content_hash=content_hash(note.content),
         )
         session.add(preview)
         session.add(_make_edit_revision(preview, source="generated"))
@@ -908,19 +897,16 @@ async def apply_preview(
             }
         if preview.status != "preview":
             raise HTTPException(status_code=409, detail="edit preview is not active")
-        note = await NoteRepository(session).get(user.id, preview.note_id, for_update=True)
-        if note is None:
-            raise HTTPException(status_code=404, detail="note not found")
-        current_hash = hashlib.sha256((note.content or "").encode()).hexdigest()
-        if preview.source_content_hash and current_hash != preview.source_content_hash:
-            raise HTTPException(
-                status_code=409,
-                detail="笔记已在预览生成后发生变化，请重新生成修改预览。",
-            )
-        session.add(_make_version(note, preview))
-        note.content = _apply_preview_content(note, preview)
-        preview.applied_content_hash = hashlib.sha256((note.content or "").encode()).hexdigest()
-        note.index_status = "pending"
+        try:
+            note = await lock_writable_note(session, user.id, preview.note_id)
+            check_note_version(note, preview.source_content_hash)
+        except NoteWriteError as error:
+            if error.code in {"note_missing", "note_deleted"}:
+                raise HTTPException(404, "note not found") from error
+            raise HTTPException(409, "笔记已在预览生成后发生变化，请重新生成修改预览。") from error
+        replace_note_content(session, note, _apply_preview_content(note, preview), source="ai_edit",
+                             summary=f"AI 修改预览应用：{preview.instruction[:160]}")
+        preview.applied_content_hash = content_hash(note.content)
         job = await index_note_now(session, note)
         preview.status = "applied"
         preview.applied_at = datetime.utcnow()

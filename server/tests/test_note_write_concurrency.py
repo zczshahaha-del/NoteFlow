@@ -124,6 +124,26 @@ class NoteWriteConcurrencyTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(jobs), 2)
             self.assertEqual({job.source_version for job in jobs}, {notes._content_hash(winner)})
 
+    async def test_chained_manual_restore_and_ai_preserve_predecessors(self):
+        await self.save("手动内容")
+        async with self.sessions() as db:
+            first = await db.scalar(select(NoteVersion).filter_by(note_id=self.note_id))
+        await notes.restore_note_version(self.note_id, first.id, notes.RestoreVersionPayload(
+            expectedContentHash=notes._content_hash("手动内容")), self.user)
+        key = uuid4().hex
+        async with self.sessions.begin() as db:
+            db.add(NoteEditPreview(id=key, user_id=self.user.id, note_id=self.note_id,
+                target_type="note", old_content=BASE_CONTENT, new_content="AI 内容", instruction="改写",
+                source_content_hash=notes._content_hash(BASE_CONTENT)))
+        await edits.apply_preview(key, self.user)
+        await edits.apply_preview(key, self.user)
+        async with self.sessions() as db:
+            versions = (await db.scalars(select(NoteVersion).filter_by(
+                note_id=self.note_id, user_id=self.user.id).order_by(NoteVersion.created_at))).all()
+            self.assertEqual([(v.source, v.content) for v in versions],
+                             [("manual_edit", BASE_CONTENT), ("restore", "手动内容"), ("ai_edit", BASE_CONTENT)])
+            self.assertEqual((await db.get(Note, self.note_id)).content, "AI 内容")
+
     async def test_two_devices_cannot_both_save_the_same_base(self):
         await self.assert_conflict_after(note_write, lambda: self.save("设备一的正文"), "设备一的正文")
 
