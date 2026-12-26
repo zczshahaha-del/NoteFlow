@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from app.database import AsyncSessionLocal
 from app.deps import CurrentUser, get_current_user
+from app.services.directory import lock_directory, visible_parents
 from app.models.db import Note, NoteCategory, NoteIndexJob, NoteSection, NoteVersion
 from app.repositories.index_jobs import IndexJobRepository
 from app.repositories.notes import NoteRepository
@@ -267,7 +268,9 @@ async def list_categories(
 ):
     async with AsyncSessionLocal() as session:
         categories = await NoteRepository(session).list_categories(user.id, include_deleted=includeDeleted)
-        return {"categories": [_category_out(category) for category in categories]}
+        parents, preview = visible_parents(categories)
+        return {"categories": [{**_category_out(c), "parentId": parents[c.id]} for c in categories],
+                "repairPreview": preview}
 
 
 @router.post("/categories")
@@ -276,6 +279,7 @@ async def create_category(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
+        await lock_directory(session, user.id)
         await _ensure_category(session, user.id, payload.parentId)
         category = NoteCategory(
             id=(payload.id or random_id())[:64],
@@ -297,6 +301,7 @@ async def update_category(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
+        await lock_directory(session, user.id)
         category = await _get_category(session, user.id, category_id)
         parent_provided = "parentId" in payload.model_fields_set
         next_parent_id = payload.parentId if parent_provided else category.parent_id
@@ -325,8 +330,11 @@ async def delete_category(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
-        await _get_category(session, user.id, category_id)
+        await lock_directory(session, user.id)
+        category = await _get_category(session, user.id, category_id)
         ids = await _descendant_category_ids(session, user.id, category_id)
+        if category.parent_id in ids:
+            raise HTTPException(409, "目录关系异常，请先将该目录移动到根目录再删除。")
         deleted_at = _now()
         await NoteRepository(session).soft_delete_categories_and_notes(user.id, ids, deleted_at)
         await session.commit()
@@ -491,6 +499,8 @@ async def create_note(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
+        if payload.categoryId:
+            await lock_directory(session, user.id)
         await _ensure_category(session, user.id, payload.categoryId)
         idempotency_key = (payload.idempotencyKey or "").strip()[:160] or None
         if idempotency_key:
@@ -607,8 +617,11 @@ async def restore_note(
     user: CurrentUser = Depends(get_current_user),
 ):
     async with AsyncSessionLocal() as session:
+        await lock_directory(session, user.id)
         note = await _get_note(session, user.id, note_id, include_deleted=True, for_update=True)
         if note.deleted_at is not None:
+            if note.category_id and not await NoteRepository(session).get_category(user.id, note.category_id):
+                note.category_id = None
             note.deleted_at = None
             await index_note_now(session, note)
         return {"note": await _commit_note(session, note)}

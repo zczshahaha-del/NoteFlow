@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.database import AsyncSessionLocal
 from app.deps import CurrentUser, get_current_user
+from app.services.directory import lock_directory
 from app.models.db import KnowledgeBase, Note, NoteCategory
 from app.utils import random_id
 
@@ -118,6 +119,7 @@ async def save_knowledge_base(
 @router.post("/knowledge-base/migrate")
 async def migrate_knowledge_base(user: CurrentUser = Depends(get_current_user)):
     async with AsyncSessionLocal() as session:
+        await lock_directory(session, user.id)
         if await _has_structured_notes(session, user.id):
             result = await session.execute(
                 select(KnowledgeBase).where(KnowledgeBase.user_id == user.id)

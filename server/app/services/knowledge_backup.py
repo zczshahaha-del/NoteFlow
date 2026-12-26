@@ -13,6 +13,7 @@ from sqlalchemy import select, text
 
 from app.config import cfg
 from app.database import AsyncSessionLocal
+from app.services.directory import lock_directory, visible_parents
 from app.models.db import User, NoteCategory, Note, NoteVersion, NoteAttachment, IntegrationOutbox
 from app.services.attachment_service import cleanup_intent
 from app.services.object_storage import build_object_storage
@@ -138,9 +139,11 @@ async def export_knowledge(user_id: str) -> KnowledgeBackup:
                 raise ValueError('附件校验失败，未生成不完整备份')
             data.append(AttachmentRecord(**_common(row), noteId=row.note_id, fileName=row.file_name,
                                          contentType=row.content_type, sha256=row.sha256, data=base64.b64encode(content).decode()))
+        parents, _ = visible_parents(categories)
+        active = {c.id for c in categories if not c.deleted_at}
         backup = KnowledgeBackup(exportedAt=datetime.utcnow(),
-            categories=[CategoryRecord(**_common(r), name=r.name, parentId=r.parent_id, sortOrder=r.sort_order) for r in categories],
-            notes=[NoteRecord(**_common(r), title=r.title, categoryId=r.category_id, content=r.content, summary=r.summary,
+            categories=[CategoryRecord(**_common(r), name=r.name, parentId=parents[r.id], sortOrder=r.sort_order) for r in categories],
+            notes=[NoteRecord(**_common(r), title=r.title, categoryId=r.category_id if r.category_id in (parents if r.deleted_at else active) else None, content=r.content, summary=r.summary,
                               tags=r.tags, pinned=r.is_pinned, favorite=r.is_favorite) for r in notes],
             versions=[VersionRecord(**_common(r), noteId=r.note_id, title=r.title, content=r.content,
                                     changeSummary=r.change_summary, source=r.source) for r in versions], attachments=data)
@@ -208,6 +211,7 @@ async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: st
             if job is None or job.status != 'attachment_pending': raise ValueError('导入准备已过期，请重试')
             await storage.put(key, decoded[old])
             await session.delete(job)
+        await lock_directory(session, user_id)
         pending = list(backup.categories)
         while pending:
             ready = [r for r in pending if r.parentId is None or all(p.id != r.parentId for p in pending)]

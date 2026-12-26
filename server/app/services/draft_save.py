@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from app.database import AsyncSessionLocal
+from app.services.directory import lock_directory
 from app.models.db import Note, NoteDraft, NoteDraftSection, NoteIndexJob, NoteVersion
 from app.repositories.drafts import DraftRepository
 from app.repositories.index_jobs import IndexJobRepository
@@ -40,6 +41,8 @@ async def save_confirmed_draft(
         raise DraftSaveError("confirmation_required")
 
     async with AsyncSessionLocal() as session:
+        if category_id or use_draft_category:
+            await lock_directory(session, user_id)
         drafts = DraftRepository(session)
         notes = NoteRepository(session)
         draft = await drafts.get_for_update(user_id, draft_id)

@@ -1,0 +1,113 @@
+"""Feature-level database regressions. Only run with an isolated PostgreSQL."""
+import asyncio
+from datetime import datetime
+import os
+import unittest
+from unittest.mock import patch
+from uuid import uuid4
+
+from fastapi import HTTPException
+from sqlalchemy import delete, select
+
+from app.database import AsyncSessionLocal as S, engine
+from app.deps import CurrentUser
+from app.models.db import User, NoteCategory, Note, NoteVersion, IntegrationOutbox
+from app.routers import notes
+from app.services import knowledge_backup as backup
+
+
+@unittest.skipUnless(os.getenv("NOTEFLOW_RUN_DB_TESTS") == "1", "needs isolated PostgreSQL")
+class LibraryTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.assertTrue(engine.url.database.endswith("_test"))
+        await engine.dispose()
+        self.addAsyncCleanup(engine.dispose)
+        uid = uuid4().hex
+        self.user = CurrentUser(id=uid, email=uid+"@local.test", display_name="test")
+        async with S.begin() as db:
+            db.add(User(id=uid, email=self.user.email, display_name="test"))
+
+    async def asyncTearDown(self):
+        async with S.begin() as db:
+            await db.execute(delete(IntegrationOutbox).where(IntegrationOutbox.user_id == self.user.id))
+            await db.execute(delete(User).where(User.id == self.user.id))
+
+    async def folder(self, name, parent=None):
+        row = await notes.create_category(notes.CategoryPayload(name=name, parentId=parent), self.user)
+        return row["category"]["id"]
+
+    async def interleave(self, owner, method, first, second):
+        # Hold writer 1 immediately after the read. On the old path writer 2
+        # commits against uncommitted state. After locking it must wait instead.
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = getattr(owner, method)
+
+        async def pause(*args, **kwargs):
+            result = await original(*args, **kwargs)
+            if not entered.is_set():
+                entered.set()
+                await asyncio.wait_for(release.wait(), 5)
+            return result
+
+        async def execute(fn):
+            try:
+                return await fn()
+            except HTTPException as exc:
+                return exc.status_code
+
+        with patch.object(owner, method, pause):
+            one = asyncio.create_task(execute(first))
+            await asyncio.wait_for(entered.wait(), 3)
+            two = asyncio.create_task(execute(second))
+            await asyncio.wait([two], timeout=0.25)
+            release.set()
+            return await asyncio.wait_for(asyncio.gather(one, two), 6)
+
+    async def test_opposing_moves_cannot_hide_both_directories(self):
+        a, b = await self.folder("A"), await self.folder("B")
+        def move(x, y):
+            return notes.update_category(x, notes.CategoryPayload(parentId=y), self.user)
+        pair = await self.interleave(notes, "_descendant_category_ids", lambda: move(a, b), lambda: move(b, a))
+        self.assertEqual(sum(isinstance(item, dict) for item in pair), 1)
+        self.assertIn(400, pair)
+        self.assertEqual(len((await backup.export_knowledge(self.user.id)).categories), 2)
+
+    async def test_delete_and_move_into_target_use_one_order(self):
+        a, b = await self.folder("A"), await self.folder("B")
+        _, moved = await self.interleave(notes, "_descendant_category_ids",
+            lambda: notes.delete_category(a, self.user),
+            lambda: notes.update_category(b, notes.CategoryPayload(parentId=a), self.user))
+        self.assertEqual(moved, 404)
+        self.assertEqual((await notes.list_categories(False, self.user))["categories"][0]["parentId"], None)
+
+    async def test_legacy_cycles_are_visible_without_modifying_stored_edges(self):
+        a, b = await self.folder("A"), await self.folder("B")
+        async with S.begin() as db:
+            (await db.get(NoteCategory, a)).parent_id = b
+            (await db.get(NoteCategory, b)).parent_id = a
+        listing = await notes.list_categories(False, self.user)
+        self.assertEqual(sum(row["parentId"] is None for row in listing["categories"]), 1)
+        self.assertEqual(len(listing["repairPreview"]), 1)
+        with self.assertRaises(HTTPException) as err:
+            await notes.delete_category(a, self.user)
+        self.assertEqual(err.exception.status_code, 409)
+        self.assertEqual(len((await backup.export_knowledge(self.user.id)).categories), 2)
+        async with S() as db:
+            self.assertEqual((await db.get(NoteCategory, a)).parent_id, b)
+            self.assertEqual((await db.get(NoteCategory, b)).parent_id, a)
+
+    async def test_deleted_folder_cannot_receive_note_during_delete(self):
+        a = await self.folder("A")
+        row = await notes.create_note(notes.NotePayload(content="text"), self.user)
+        _, moved = await self.interleave(notes, "_descendant_category_ids",
+            lambda: notes.delete_category(a, self.user),
+            lambda: notes.update_note(row["note"]["id"], notes.NoteUpdatePayload(categoryId=a), self.user))
+        self.assertEqual(moved, 404)
+        self.assertIsNone((await notes.get_note(row["note"]["id"], self.user))["note"]["categoryId"])
+
+    async def test_restore_note_from_deleted_folder_uses_root(self):
+        a = await self.folder("A")
+        row = await notes.create_note(notes.NotePayload(categoryId=a, content="text"), self.user)
+        await notes.delete_category(a, self.user)
+        restored = await notes.restore_note(row["note"]["id"], self.user)
+        self.assertIsNone(restored["note"]["categoryId"])
