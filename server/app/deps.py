@@ -69,6 +69,8 @@ async def get_current_user(
             if user is None or user.email_verified_at is not None:
                 raise HTTPException(status_code=401, detail="请重新验证邮箱登录。")
 
+    from app.services.ai_budget import bind_interactive_user
+    bind_interactive_user(payload["sub"])
     return CurrentUser(
         id=payload["sub"],
         email=payload.get("email", ""),

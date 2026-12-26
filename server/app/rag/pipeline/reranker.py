@@ -7,6 +7,8 @@ from typing import Protocol
 
 import httpx
 
+from app.services.ai_budget import provider_attempt
+
 from app.config import cfg
 from app.rag.pipeline.retrieval import RetrievalCandidate
 
@@ -47,7 +49,7 @@ class HttpReranker:
             raise RuntimeError("reranker endpoint is not configured")
         documents = [candidate.content for candidate in candidates[: cfg.RERANKER_BATCH_SIZE]]
         payload = {"model": self.model, "query": query, "documents": documents, "top_n": min(limit, len(documents))}
-        async with httpx.AsyncClient(timeout=cfg.RAG_RERANK_TIMEOUT_SECONDS) as client:
+        async with provider_attempt(payload), httpx.AsyncClient(timeout=cfg.RAG_RERANK_TIMEOUT_SECONDS) as client:
             response = await client.post(
                 _reranker_endpoint(self.base_url, self.model),
                 headers={"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"},

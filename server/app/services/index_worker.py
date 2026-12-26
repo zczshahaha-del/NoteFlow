@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import or_, select, update
 
+from app.services.ai_budget import ai_account
 from app.observability.context import log_failure
 from app.config import cfg
 from app.database import AsyncSessionLocal
@@ -202,7 +203,8 @@ async def _run_claimed(job_id: str) -> bool:
 
     heartbeat = asyncio.create_task(_keep_claim_alive(claim))
     try:
-        prepared = await _prepare_index(note, rag=claim.graph_version == rag_index.GRAPH_VERSION)
+        with ai_account(note.user_id):
+            prepared = await _prepare_index(note, rag=claim.graph_version == rag_index.GRAPH_VERSION)
     except Exception as exc:
         return await _publish_index(claim, note, error=exc)
     finally:

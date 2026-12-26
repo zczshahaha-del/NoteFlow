@@ -7,7 +7,8 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from app.database import AsyncSessionLocal
-from app.deps import CurrentUser, get_current_user
+from app.config import cfg
+from app.deps import CurrentUser, get_current_user, redis_rate_limit
 from app.services.directory import lock_directory, visible_parents
 from app.models.db import Note, NoteCategory, NoteIndexJob, NoteSection, NoteVersion
 from app.repositories.index_jobs import IndexJobRepository
@@ -424,7 +425,7 @@ def _rag_eval_case_from_payload(payload: RagEvalCasePayload, index: int) -> RagE
 @router.post("/notes/rag-eval")
 async def evaluate_rag(
     payload: RagEvalPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     cases = [
         _rag_eval_case_from_payload(item, index)
@@ -451,7 +452,7 @@ async def evaluate_rag(
 @router.post("/notes/rag-eval/auto")
 async def evaluate_rag_auto(
     payload: RagEvalAutoPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     async with AsyncSessionLocal() as session:
         cases = await build_auto_rag_eval_cases(
@@ -708,7 +709,7 @@ async def restore_note_version(
 async def reindex_note(
     note_id: str,
     payload: Optional[ReindexPayload] = None,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     async with AsyncSessionLocal() as session:
         note = await _get_note(session, user.id, note_id, for_update=True)
@@ -778,7 +779,7 @@ async def list_index_jobs(
 @router.post("/rag-v2/reindex")
 async def reindex_rag_v2(
     payload: RagV2ReindexPayload,
-    user: CurrentUser = Depends(get_current_user),
+    user: CurrentUser = Depends(redis_rate_limit("ai-index", cfg.INDEX_RATE_LIMIT)),
 ):
     from app.rag.pipeline.indexer import enqueue_rag_rebuild
     from app.services.index_worker import notify_index_worker
