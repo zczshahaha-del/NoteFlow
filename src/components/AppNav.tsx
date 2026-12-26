@@ -503,7 +503,7 @@ export default function AccountMenu({
                   </div>}
                   <div className="nf-settings-line">
                     <div><h3>共用设备</h3><p>清除本账号已同步的本机笔记副本并退出。未同步时会停止清除。</p></div>
-                    <button type="button" className="nf-button" disabled={dataBusy} onClick={async () => {
+                    <button type="button" className="nf-button nf-settings-action" disabled={dataBusy} onClick={async () => {
                       setDataBusy(true);
                       try {
                         const owner = dataOwner.current;

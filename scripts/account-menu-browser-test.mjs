@@ -140,6 +140,7 @@ try{
   assert.equal(await confirm.isDisabled(), true);
   await settingsHome.getByLabel('原邮箱验证码',{exact:true}).fill('654321');
   assert.equal(await confirm.isEnabled(), true);
+  await settingsHome.screenshot({path:join(output,'verify-email-'+width+'.png')});
   assert.equal(await settingsHome.locator('.nf-email-form').evaluate(form=>form.scrollWidth<=form.clientWidth),true);
   await changeEmail.click();
   assert.equal(await changeEmail.getAttribute('aria-expanded'),'false');
@@ -199,7 +200,13 @@ try{
   assert.match(await settingsHome.textContent(),/不含聊天与长期记忆/);
   assert.equal(await settingsHome.locator('input[type=file]').evaluate(n=>n.multiple),true);
   assert.match(await settingsHome.locator('input[type=file]').getAttribute('accept'), /\.nfbpart/);
-  assert.equal(await settingsHome.getByRole('button',{name:'清除并退出'}).count(),1);
+  const clearLocal = settingsHome.getByRole('button',{name:'清除并退出'});
+  assert.equal(await clearLocal.count(),1);
+  assert.equal(await clearLocal.evaluate(button => {
+    const range = document.createRange();
+    range.selectNodeContents(button);
+    return range.getClientRects().length;
+  }),1, "Shared device action must fit one line");
   await settingsHome.screenshot({path:join(output,'export-'+width+'.png')});
   await settingsHome.getByRole('button',{name:/从回收站恢复/}).click();
   assert.equal(await settingsHome.getByRole('heading',{name:'回收站',exact:true}).count(),1);
