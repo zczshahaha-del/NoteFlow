@@ -171,12 +171,12 @@ def _note_out(note: Note, *, include_content: bool = True) -> dict:
     return result
 
 
-def _version_out(version: NoteVersion) -> dict:
+def _version_out(version: NoteVersion, *, detail: bool = False) -> dict:
     return {
         "id": version.id,
         "noteId": version.note_id,
         "title": version.title,
-        "content": version.content,
+        **({"content": version.content} if detail else {}),
         "changeSummary": version.change_summary,
         "source": version.source,
         "createdAt": _dt(version.created_at),
@@ -667,11 +667,29 @@ async def restore_note(
 async def list_note_versions(
     note_id: str,
     user: CurrentUser = Depends(get_current_user),
+    limit: int = 50,
+    cursor: str | None = None,
 ):
+    if not 1 <= limit <= 100:
+        raise HTTPException(400, "invalid version page size")
     async with AsyncSessionLocal() as session:
         await _get_note(session, user.id, note_id, include_deleted=True)
-        versions = await NoteRepository(session).list_versions(user.id, note_id)
-        return {"versions": [_version_out(version) for version in versions]}
+        try:
+            rows = await NoteRepository(session).list_versions(user.id, note_id, limit, cursor)
+        except ValueError:
+            raise HTTPException(400, "invalid version cursor") from None
+        return {"versions": [_version_out(row) for row in rows[:limit]],
+                "nextCursor": rows[limit-1].id if len(rows) > limit else None}
+
+
+@router.get("/notes/{note_id}/versions/{version_id}")
+async def get_note_version(note_id: str, version_id: str, user: CurrentUser = Depends(get_current_user)):
+    async with AsyncSessionLocal() as session:
+        await _get_note(session, user.id, note_id, include_deleted=True)
+        version = await NoteRepository(session).get_version(user.id, note_id, version_id)
+        if not version:
+            raise HTTPException(404, "version not found")
+        return {"version": _version_out(version, detail=True)}
 
 
 @router.post("/notes/{note_id}/versions/{version_id}/restore")

@@ -108,47 +108,88 @@ class KnowledgeBackup(BaseModel):
         return self
 
 
+MAX_ARCHIVE_BYTES = 96 * 1024 * 1024
+
+
+class VolumeBackup(KnowledgeBackup):
+    """All references are checked against the combined snapshot, never one volume."""
+    version: Literal[3] = 3
+    categories: list[CategoryRecord] = Field(default_factory=list, max_length=10000)
+    notes: list[NoteRecord] = Field(default_factory=list, max_length=20000)
+    versions: list[VersionRecord] = Field(default_factory=list, max_length=100000)
+    attachments: list[AttachmentRecord] = Field(default_factory=list, max_length=5000)
+
+
 def _common(row):
     return dict(id=row.id, createdAt=row.created_at, updatedAt=getattr(row, 'updated_at', None), deletedAt=getattr(row, 'deleted_at', None))
 
 
-async def export_knowledge(user_id: str) -> KnowledgeBackup:
+async def export_knowledge(user_id: str, *, volumes=False, markdown=False, note_id=None) -> KnowledgeBackup:
+    expanded = volumes or markdown
+    budget = MAX_ARCHIVE_BYTES if expanded else MAX_BACKUP_BYTES
     storage = build_object_storage(cfg.ATTACHMENT_STORAGE_ROOT)
     async with AsyncSessionLocal() as session:
         # One consistent SQL snapshot. Immutable object contents are retained by
         # locking their metadata until bytes have been read.
         if session.bind.dialect.name == 'postgresql':
             await session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'))
+        consumed = 0
+
         async def rows(model, limit):
-            query = select(model).where(model.user_id == user_id).limit(limit + 1)
-            if model is NoteAttachment: query = query.with_for_update()
-            values = list((await session.scalars(query)).all())
-            if len(values) > limit: raise ValueError('知识库超过单次备份条目上限，请分批导出')
+            nonlocal consumed
+            query = select(model).where(model.user_id == user_id)
+            if markdown:
+                query = query.where(model.deleted_at.is_(None))
+                if model is Note and note_id:
+                    query = query.where(Note.id == note_id)
+            if model is NoteAttachment:
+                query = query.with_for_update()
+            stream = await session.stream_scalars(query.order_by(model.id).limit(limit+1).execution_options(yield_per=64))
+            values = []
+            try:
+                async for item in stream:
+                    if len(values) >= limit:
+                        raise ValueError("超过单次备份条目上限")
+                    if model in (Note, NoteVersion):
+                        consumed += len(item.content.encode())
+                    if model is NoteAttachment:
+                        consumed += (item.size + 2) // 3 * 4
+                    if consumed > budget:
+                        raise ValueError("超过单次备份容量上限")
+                    values.append(item)
+            finally:
+                await stream.close()
             return values
-        categories = await rows(NoteCategory, 500)
-        notes = await rows(Note, 500)
-        versions = await rows(NoteVersion, 5000)
-        attachments = await rows(NoteAttachment, 500)
+
+        categories = await rows(NoteCategory, 10000 if expanded else 500)
+        notes = await rows(Note, 20000 if expanded else 500)
+        if markdown and note_id:
+            if not notes:
+                raise ValueError("所选笔记已不可用")
+            categories = []
+        versions = [] if markdown else await rows(NoteVersion, 100000 if expanded else 5000)
+        attachments = [] if markdown else await rows(NoteAttachment, 5000 if expanded else 500)
         data = []
         size = 0
         for row in attachments:
             content = await storage.get(row.storage_key)
             size += len(content)
-            if size > MAX_BACKUP_BYTES: raise ValueError('附件超过 25 MB 备份限制')
+            if size > budget: raise ValueError('超过单次附件容量上限')
             if hashlib.sha256(content).hexdigest() != row.sha256:
                 raise ValueError('附件校验失败，未生成不完整备份')
             data.append(AttachmentRecord(**_common(row), noteId=row.note_id, fileName=row.file_name,
                                          contentType=row.content_type, sha256=row.sha256, data=base64.b64encode(content).decode()))
         parents, _ = visible_parents(categories)
         active = {c.id for c in categories if not c.deleted_at}
-        backup = KnowledgeBackup(exportedAt=datetime.utcnow(),
+        model = VolumeBackup if expanded else KnowledgeBackup
+        backup = model(exportedAt=datetime.utcnow(),
             categories=[CategoryRecord(**_common(r), name=r.name, parentId=parents[r.id], sortOrder=r.sort_order) for r in categories],
             notes=[NoteRecord(**_common(r), title=r.title, categoryId=r.category_id if r.category_id in (parents if r.deleted_at else active) else None, content=r.content, summary=r.summary,
                               tags=r.tags, pinned=r.is_pinned, favorite=r.is_favorite) for r in notes],
             versions=[VersionRecord(**_common(r), noteId=r.note_id, title=r.title, content=r.content,
                                     changeSummary=r.change_summary, source=r.source) for r in versions], attachments=data)
-        if len(backup.model_dump_json().encode()) > MAX_BACKUP_BYTES:
-            raise ValueError('备份超过 25 MB 限制，未生成截断文件')
+        if len(backup.model_dump_json().encode()) > budget:
+            raise ValueError('超过单次备份容量上限，未生成截断文件')
         return backup
 
 
@@ -200,8 +241,11 @@ async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: st
         # Prefer original IDs in an empty destination, remap conflicts without overwriting.
         async def ids(model, records):
             result = {}
-            for row in records:
-                result[row.id] = random_id() if row.id in RESERVED_CLIENT_IDS or await session.get(model, row.id) else row.id
+            for start in range(0, len(records), 1000):
+                keys = [r.id for r in records[start:start+1000]]
+                used = set(await session.scalars(select(model.id).where(model.id.in_(keys))))
+                for key in keys:
+                    result[key] = random_id() if key in RESERVED_CLIENT_IDS or key in used else key
             return result
         category_ids = await ids(NoteCategory, backup.categories)
         note_ids = await ids(Note, backup.notes)
@@ -214,12 +258,15 @@ async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: st
         await lock_directory(session, user_id)
         pending = list(backup.categories)
         while pending:
-            ready = [r for r in pending if r.parentId is None or all(p.id != r.parentId for p in pending)]
+            unresolved = {r.id for r in pending}
+            ready = [r for r in pending if r.parentId not in unresolved]
+            pending = [r for r in pending if r.parentId in unresolved]
+            if not ready:
+                raise ValueError("目录关系不正确")
             for r in ready:
                 session.add(NoteCategory(id=category_ids[r.id], user_id=user_id, name=r.name,
                     parent_id=category_ids.get(r.parentId), sort_order=r.sortOrder, created_at=r.createdAt,
                     updated_at=r.updatedAt or r.createdAt, deleted_at=r.deletedAt))
-                pending.remove(r)
             await session.flush()
         for r in backup.notes:
             session.add(Note(id=note_ids[r.id], user_id=user_id, title=r.title, category_id=category_ids.get(r.categoryId),

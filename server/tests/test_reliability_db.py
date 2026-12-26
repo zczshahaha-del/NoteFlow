@@ -143,3 +143,38 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(HTTPException) as err:
             await notes.create_note(payload, self.user)
         self.assertEqual(err.exception.status_code, 410)
+
+    async def test_legacy_cycle_catalog_and_snapshot_agree(self):
+        from app.services.note_pages import digest
+        a, b = await self.folder("A"), await self.folder("B")
+        async with S.begin() as db:
+            (await db.get(NoteCategory, a)).parent_id = b
+            (await db.get(NoteCategory, b)).parent_id = a
+        listing = await notes.list_categories(False, self.user)
+        page = await notes.list_notes(False, self.user, False, "active", 20)
+        self.assertEqual(page["snapshotVersion"], digest([listing["categories"], []]))
+
+    async def test_history_summaries_are_bounded_with_equal_timestamps(self):
+        row = (await notes.create_note(notes.NotePayload(content="now"), self.user))["note"]
+        stamp = datetime.utcnow()
+        async with S.begin() as db:
+            db.add_all(NoteVersion(id=uuid4().hex, user_id=self.user.id, note_id=row["id"],
+                                   content="historical"*600, title="v", created_at=stamp) for _ in range(101))
+        first = await notes.list_note_versions(row["id"], self.user)
+        self.assertLessEqual(len(first["versions"]), 50)
+        self.assertTrue(all("content" not in v for v in first["versions"]))
+        seen = set()
+        while True:
+            ids = {r["id"] for r in first["versions"]}
+            self.assertFalse(ids & seen)
+            seen.update(ids)
+            if not first["nextCursor"]:
+                break
+            first = await notes.list_note_versions(row["id"], self.user, cursor=first["nextCursor"])
+        self.assertEqual(len(seen), 101)
+        detail = await notes.get_note_version(row["id"], seen.pop(), self.user)
+        self.assertEqual(detail["version"]["content"], "historical"*600)
+        other = (await notes.create_note(notes.NotePayload(), self.user))["note"]
+        with self.assertRaises(HTTPException) as err:
+            await notes.get_note_version(other["id"], seen.pop(), self.user)
+        self.assertEqual(err.exception.status_code, 404)

@@ -232,11 +232,19 @@ export async function restoreNote(noteId: string): Promise<NoteRecord> {
   return data.note;
 }
 
-export async function listNoteVersions(noteId: string): Promise<NoteVersionRecord[]> {
-  const response = await apiFetch(`/api/notes/${encodeURIComponent(noteId)}/versions`);
+export type VersionSummary = Omit<NoteVersionRecord, "content">;
+
+export async function listNoteVersions(noteId: string, cursor?: string) {
+  const query = cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
+  const response = await apiFetch(`/api/notes/${encodeURIComponent(noteId)}/versions${query}`);
   if (!response.ok) throw new Error(await readApiError(response));
-  const data = await readApiJson<{ versions: NoteVersionRecord[] }>(response);
-  return data.versions;
+  return readApiJson<{ versions: VersionSummary[]; nextCursor: string | null }>(response);
+}
+
+export async function getNoteVersion(noteId: string, versionId: string) {
+  const response = await apiFetch(`/api/notes/${encodeURIComponent(noteId)}/versions/${encodeURIComponent(versionId)}`);
+  if (!response.ok) throw new Error(await readApiError(response));
+  return (await readApiJson<{ version: NoteVersionRecord }>(response)).version;
 }
 
 export async function restoreNoteVersion(

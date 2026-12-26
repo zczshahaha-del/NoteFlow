@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   CalendarClock,
@@ -8,7 +8,7 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { listNoteVersions, type NoteVersionRecord } from "../services/notes";
+import { getNoteVersion, listNoteVersions, type VersionSummary, type NoteVersionRecord } from "../services/notes";
 import { useEditorSlice } from "../store/selectors";
 import { useConfirmDialog } from "./ConfirmDialog";
 
@@ -70,32 +70,55 @@ export default function VersionHistoryPanel({
 }: VersionHistoryPanelProps) {
   const { restoreNoteVersion } = useEditorSlice();
   const { confirm, confirmDialog } = useConfirmDialog();
-  const [versions, setVersions] = useState<NoteVersionRecord[]>([]);
+  const [versions, setVersions] = useState<VersionSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [restoring, setRestoring] = useState(false);
 
-  const loadVersions = useCallback(async () => {
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [detail, setDetail] = useState<NoteVersionRecord | null>(null);
+  const request = useRef(0);
+  const [revision, setRevision] = useState(0);
+  const loadVersions = useCallback(async (cursor?: string) => {
+    const ticket = ++request.current;
     setLoading(true);
     setError("");
     try {
-      const items = await listNoteVersions(noteId);
-      setVersions(items);
-      setSelectedId((current) => {
-        if (current && items.some((item) => item.id === current)) return current;
-        return items[0]?.id ?? null;
-      });
-    } catch (loadError) {
-      setError(loadError instanceof Error ? loadError.message : "加载版本历史失败");
+      const page = await listNoteVersions(noteId, cursor);
+      if (ticket !== request.current) return;
+      setVersions(items => cursor ? [...items, ...page.versions] : page.versions);
+      setNextCursor(page.nextCursor);
+      if (!cursor) {
+        setRevision(value => value + 1);
+        setSelectedId(page.versions[0]?.id ?? null);
+      }
+    } catch (e) {
+      if (ticket === request.current) setError(e instanceof Error ? e.message : "加载版本历史失败");
     } finally {
-      setLoading(false);
+      if (ticket === request.current) setLoading(false);
     }
   }, [noteId]);
 
   useEffect(() => {
+    setVersions([]);
+    setSelectedId(null);
+    setNextCursor(null);
     void loadVersions();
+    return () => { request.current++; };
   }, [loadVersions]);
+
+  useEffect(() => {
+    const current = versions.some(row => row.noteId === noteId && row.id === selectedId);
+    if (!selectedId || !current) return;
+    let active = true;
+    setError("");
+    setDetail(null);
+    getNoteVersion(noteId, selectedId).then(result => {
+      if (active) setDetail(result);
+    }).catch(() => { if (active) setError("读取版本正文失败，请刷新重试。"); });
+    return () => { active = false; };
+  }, [noteId, selectedId, revision]);
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -105,7 +128,7 @@ export default function VersionHistoryPanel({
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, [onClose]);
 
-  const selected = versions.find((version) => version.id === selectedId) ?? null;
+  const selected = detail?.noteId === noteId && detail.id === selectedId ? detail : null;
   const stats = useMemo(
     () => (selected ? diffSummary(selected.content, currentContent) : null),
     [currentContent, selected]
@@ -209,9 +232,12 @@ export default function VersionHistoryPanel({
                       </span>
                     </button>
                   ))}
+                  {nextCursor && <button type="button" className="nf-button" disabled={loading}
+                    onClick={() => void loadVersions(nextCursor)}>加载更早版本</button>}
                 </div>
               </div>
 
+              {selectedId && !selected && !error && <p role="status" className="p-4 text-sm">正在读取版本正文…</p>}
               {selected && stats && (
                 <div className="flex min-h-0 flex-1 flex-col">
                   <div className="shrink-0 border-b border-jelly-border px-4 py-3 sm:px-5">

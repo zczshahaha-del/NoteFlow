@@ -163,14 +163,19 @@ class NoteRepository(Repository):
             )
         )
 
-    async def list_versions(self, user_id: str, note_id: str) -> list[NoteVersion]:
-        user_id = require_user_id(user_id)
-        result = await self.session.execute(
-            select(NoteVersion)
-            .where(NoteVersion.note_id == note_id, NoteVersion.user_id == user_id)
-            .order_by(NoteVersion.created_at.desc())
-        )
-        return list(result.scalars().all())
+    async def list_versions(self, user_id: str, note_id: str, limit: int, cursor: str | None):
+        from sqlalchemy import tuple_
+        v = NoteVersion
+        scope = (v.note_id == note_id, v.user_id == require_user_id(user_id))
+        query = select(v).where(*scope).options(load_only(
+            v.id, v.note_id, v.title, v.change_summary, v.source, v.created_at, raiseload=True))
+        if cursor:
+            stamp = await self.session.scalar(select(v.created_at).where(*scope, v.id == cursor))
+            if stamp is None:
+                raise ValueError("invalid version cursor")
+            query = query.where(tuple_(v.created_at, v.id) < tuple_(stamp, cursor))
+        rows = await self.session.scalars(query.order_by(v.created_at.desc(), v.id.desc()).limit(limit+1))
+        return list(rows)
 
     async def get_version(self, user_id: str, note_id: str, version_id: str) -> NoteVersion | None:
         user_id = require_user_id(user_id)

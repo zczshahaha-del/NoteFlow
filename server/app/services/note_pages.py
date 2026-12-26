@@ -6,6 +6,7 @@ import json
 from datetime import datetime
 
 from app.config import cfg
+from app.services.directory import visible_parents
 
 
 class SnapshotChanged(Exception):
@@ -44,7 +45,8 @@ async def page(repo, owner, scope, limit, cursor, include_content, note_out, cat
     if not cursor or not more:
         catalog = rows if not cursor and not more else await repo.list(owner, scope=scope, include_content=False)
         categories = await repo.list_categories(owner) if scope == "active" else []
-        version = digest([[category_out(c) for c in categories],
+        parents, _ = visible_parents(categories)
+        version = digest([[{**category_out(c), "parentId": parents[c.id]} for c in categories],
                           [note_out(n, include_content=False) for n in catalog]])
         if original and original != version:
             raise SnapshotChanged()

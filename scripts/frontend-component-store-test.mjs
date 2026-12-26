@@ -1061,7 +1061,8 @@ try {
     const payload = options.body ? JSON.parse(options.body) : null;
     apiCalls.push({ path, method, payload, search: new URL(String(input), "http://127.0.0.1").search });
     let data = {}, status = 200;
-    if(path === "/api/knowledge-backup") data={format:'noteflow-knowledge-backup',version:2,exportedAt:new Date().toISOString(),categories:[],notes:[],versions:[],attachments:[]};
+    if(path === "/api/knowledge-backup/markdown") data={categories:[],notes:[]};
+    else if(path === "/api/knowledge-backup") data={format:'noteflow-knowledge-backup',version:2,exportedAt:new Date().toISOString(),categories:[],notes:[],versions:[],attachments:[]};
     else if(path === "/api/knowledge-backup/import") {
       importRequests.push({payload,requestId:options.headers['X-Import-Id']});
       return new Promise(resolve=>{importResolve=resolve;});
@@ -1228,6 +1229,7 @@ try {
   assert.match(activeSettings().textContent,/正文未同步/);
   await act(async()=>useAppStore.setState({noteSaveStates:{}}));
   await clickAccount(settingAction("导出 Markdown 文件"));
+  assert.equal(apiCalls.at(-1).path, "/api/knowledge-backup/markdown");
   await clickAccount(settingAction("导出知识库备份"));
   assert.match(downloads[0].name, /\.zip$/); assert.ok(downloads[0].size > 0);
   assert.match(downloads[1].name, /\.json$/); assert.ok(downloads[1].size > 0);
@@ -1235,7 +1237,7 @@ try {
   dom.window.HTMLAnchorElement.prototype.click = originalLinkClick;
   assert.ok(settingAction("选择文件"));
   const importInput = activeSettings().querySelector('input[type="file"]');
-  assert.ok(!importInput.multiple && importInput.accept.includes(".zip"));
+  assert.ok(importInput.multiple && importInput.accept.includes(".zip") && importInput.accept.includes(".nfbpart"));
   Object.defineProperty(importInput, "files", { configurable: true, value: [{ name: "导入验证.md", text: async () => "# 导入验证\n\n测试正文" }] });
   await act(async () => importInput.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
   assert.equal(importRequests.length, 1);
