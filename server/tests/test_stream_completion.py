@@ -51,6 +51,31 @@ class StreamCompletionTest(unittest.IsolatedAsyncioTestCase):
         async with aclosing(stream):
             return [chunk async for chunk in stream]
 
+    async def test_non_streaming_only_caches_complete_text(self):
+        messages = [{"role": "user", "content": "章节"}]
+        valid = {"finish_reason": "stop", "message": {"content": "完成"}}
+        for choices in ([], [valid, valid], [{"message": {"content": "缺少终态"}}],
+                        [dict(valid, finish_reason="length")], [dict(valid, finish_reason="content_filter")],
+                        [dict(valid, message={"content": " "})], [dict(valid, message={"content": ["片段"]})],
+                        [dict(valid, message={"content": "半句", "refusal": "无法完成"})],
+                        [dict(valid, message={"content": "半句", "tool_calls": [{}]})], [None]):
+            with self.subTest(choices=choices):
+                self.response = json.dumps({"choices": choices})
+                with self.assertRaises(ai.IncompleteStream):
+                    await ai.complete_chat(messages)
+                self.assertFalse(ai_cache._memory_cache)
+        for body in ("{", "null", json.dumps({"choices": [valid], "error": "未完成"})):
+            self.response = body
+            with self.assertRaises(ai.IncompleteStream):
+                await ai.complete_chat(messages)
+            self.assertFalse(ai_cache._memory_cache)
+        await ai_cache.set_cached_ai_text(ai_cache.ai_cache_key("complete-chat", self.last_body), "旧半句")
+        self.response = json.dumps({"choices": [valid]})
+        count = self.calls
+        self.assertEqual(await ai.complete_chat(messages), "完成")
+        self.assertEqual(await ai.complete_chat(messages), "完成")
+        self.assertEqual(self.calls, count + 1)
+
     async def test_invalid_or_incomplete_wires_are_never_cached(self):
         for note in (False, True):
             for body in (TEXT, TEXT+STOP, TEXT+DONE, STOP+DONE, TEXT+frame(reason="length")+DONE,

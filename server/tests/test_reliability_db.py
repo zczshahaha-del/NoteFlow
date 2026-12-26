@@ -63,6 +63,38 @@ class LibraryTest(unittest.IsolatedAsyncioTestCase):
             release.set()
             return await asyncio.wait_for(asyncio.gather(one, two), 6)
 
+    async def test_create_folder_overlapping_import_keeps_both_and_one_receipt(self):
+        await notes.create_note(notes.NotePayload(title="导入样本", content="正文"), self.user)
+        package = await backup.export_knowledge(self.user.id)
+        request_id = uuid4().hex
+        folder_locked, import_waiting = asyncio.Event(), asyncio.Event()
+        lock = notes.lock_directory
+
+        async def pause_folder(session, owner):
+            await lock(session, owner)
+            folder_locked.set()
+            await asyncio.wait_for(import_waiting.wait(), 5)
+
+        async def enter_import(session, owner):
+            import_waiting.set()
+            await lock(session, owner)
+
+        async def restore():
+            await asyncio.wait_for(folder_locked.wait(), 5)
+            return await backup.import_knowledge(self.user.id, package, request_id)
+
+        with patch.object(notes, "lock_directory", pause_folder), patch.object(backup, "lock_directory", enter_import):
+            results = await asyncio.wait_for(asyncio.gather(
+                self.folder("手工目录"), restore(), return_exceptions=True,
+            ), 10)
+        for value in results:
+            if isinstance(value, Exception):
+                raise value
+        self.assertEqual(results[1], await restore())
+        restored = await backup.export_knowledge(self.user.id)
+        self.assertEqual(len(restored.notes), 2)
+        self.assertEqual([r.id for r in restored.categories], [results[0]])
+
     async def test_opposing_moves_cannot_hide_both_directories(self):
         a, b = await self.folder("A"), await self.folder("B")
         def move(x, y):

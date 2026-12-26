@@ -30,8 +30,8 @@ if(url==='/api/note-drafts/draft-brief'&&method==='GET'){
  return result({draft:structuredClone(f.draft)});
 }
 if(url==='/api/agent/chat'){
- const events=[{type:'agent_session',sessionId:'session-brief',runId:'run-revise',intent:'note_draft_continue'},
- {type:'tool_action',toolName:'note_draft_tool',action:'revise_body',payload:{draftId:f.draft.id,checkpointId:f.checkpoint.id,checkpoint:f.checkpoint,seed:f.checkpoint.payload.seed,expectedUpdatedAt:f.draft.updatedAt,feedback:body.question}}];
+ const events=[{type:'agent_session',sessionId:'session-brief',runId:'run-revise',intent:'note_draft_continue',memoryEnabled:f.outlineTurn ? false : body.memoryEnabled},
+ {type:'tool_action',toolName:'note_draft_tool',action:f.outlineTurn ? 'regenerate_outline' : 'revise_body',payload:{draftId:f.draft.id,checkpointId:f.checkpoint.id,checkpoint:f.checkpoint,seed:f.checkpoint.payload.seed,expectedUpdatedAt:f.draft.updatedAt,feedback:body.question}}];
  return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\\n\\n').join('')+'data: [DONE]\\n\\n',{headers:{'Content-Type':'text/event-stream'}});
 }
 if(url==='/api/note-drafts/draft-brief/assemble'&&method==='POST'){
@@ -175,7 +175,27 @@ try {
     await page.evaluate(()=>document.documentElement.classList.add('theme-dark'));
     await card.screenshot({path:path.join(output,'card-dark-'+width+'.png')});await page.emulateMedia({reducedMotion:'reduce'});
     if(width===1280){
+      // A server-side restriction must also apply to a follow-up outline.
+      await page.evaluate(()=>{
+        const f=window.briefTest;
+        f.root.unmount();
+        f.outlineTurn=true;
+        f.draft.updatedAt='2026-11-19T01:00:00';
+        f.store.setState({activeDraftContext:null});
+        f.mount();
+      });
+      await page.getByRole('textbox',{name:'消息输入框'}).fill('按课堂讨论重新规划大纲');
+      await page.getByRole('button',{name:'发送',exact:true}).click();
+      await page.waitForFunction(count=>window.briefTest.requests.length>count,before);
+      const outlineTurn=await page.evaluate(()=>({
+        requested:window.briefTest.calls.find(r=>r.url==='/api/agent/chat').body.memoryEnabled,
+        mode:window.briefTest.requests.at(-1).mode, enabled:window.briefTest.requests.at(-1).memoryEnabled,
+      }));
+      assert.deepEqual(outlineTurn,{requested:true,mode:'outline',enabled:false});
+      await button(shell.locator('main'),'关闭草稿工作台').click();
+      await shell.waitFor({state:'detached'});
       const beforeFollowUp=await page.evaluate(()=>{
+        window.briefTest.outlineTurn=false;
         const f=window.briefTest;
         f.root.unmount();
         f.draft={...f.draft,status:'assembled',assembledContent:'## 教学目标\n\n修改前的完整正文。',updatedAt:'2026-11-19T02:00:00'};
@@ -184,6 +204,7 @@ try {
         return f.calls.length;
       });
       await page.getByRole('button',{name:'移除当前笔记引用'}).click();
+      await page.getByRole('button',{name:'本次停用记忆',exact:true}).click();
       await page.getByRole('textbox',{name:'消息输入框'}).fill('把刚才那篇再缩短一点');
       await page.getByRole('button',{name:'发送',exact:true}).click();
       try { await page.waitForFunction(()=>window.briefTest.draft.updatedAt==='2026-11-19T02:00:01'); }
@@ -199,6 +220,8 @@ try {
       assert.match(revised.draft.assembledContent,/合成课堂讨论/);
       assert.deepEqual(revised.requests,[{markdown:'## 教学目标\n\n修改前的完整正文。',instruction:'把刚才那篇再缩短一点'}]);
       const chat=revised.calls.find(call=>call.url==='/api/agent/chat');
+      assert.equal(chat.body.memoryEnabled, false);
+      assert.equal(await page.evaluate(()=>window.briefTest.requests.at(-1).memoryEnabled), false, 'Revise must inherit turn opt-out');
       assert.equal(chat.body.pageState.contextScope,'none');
       assert.equal(chat.body.pageState.currentNoteId,null);
       assert.equal(chat.body.documentContent,'');
@@ -210,6 +233,7 @@ try {
       await page.getByRole('textbox',{name:'消息输入框'}).fill('再改短一点');
       await page.getByRole('button',{name:'发送',exact:true}).click();
       await shell.getByRole('alert').getByText('这次修改没有生成完整正文，原草稿已保留。').waitFor();
+      assert.equal(await page.evaluate(()=>window.briefTest.requests.at(-1).memoryEnabled), true, 'The next turn has its own permission');
       assert.equal(await page.evaluate(()=>window.briefTest.calls.filter(call=>call.url.endsWith('/assemble')).length),1);
       await button(shell.locator('main'),'关闭草稿工作台').click();
       await page.evaluate(()=>{

@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from "react";
 import { create } from "zustand";
 import { findFileById, initialWorkspaceTree } from "../workspaceTree";
 import { reconcilePersistedNoteRecord } from "./tree";
-import { clearSyncedNotes, loadLocalSnapshot, loadPendingNoteEdits } from "./persistence";
+import { clearSyncedNotes, loadPendingCreations, loadLocalSnapshot, loadPendingNoteEdits } from "./persistence";
 import { prepareNoteJournal } from "./noteJournalScope";
 import type { AppState, InternalAppState } from "./workspaceTypes";
 import { createNoteSync } from "./noteSync";
@@ -80,10 +80,11 @@ export const useAppStore = create<InternalAppState>((set, get, api) => {
       preview.retainedEditPreviewDrafts.set(get().hydratedUserId, get().editPreviewDrafts);
       const retainedDrafts = preview.retainedEditPreviewDrafts.get(userId) ?? {};
       sync.reset();
-      const snapshot = loadLocalSnapshot(userId);
+      const creations = loadPendingCreations(userId);
+      const snapshot = loadLocalSnapshot(userId, creations);
       const pending = loadPendingNoteEdits(userId, snapshot.treeData);
       const restored = noteSaveState("offline", "未同步的正文已恢复，联网后会自动提交。");
-      for (const [id, edit] of pending) localNoteEdits.set(id, { userId, ...edit });
+      sync.restorePendingEdits(userId, pending);
       set({
         hydratedUserId: userId,
         serverSyncReady: false,
@@ -120,6 +121,7 @@ export const useAppStore = create<InternalAppState>((set, get, api) => {
         chatSessions: [],
         chatSessionsLoading: true,
       });
+      for (const initial of creations) sync.startNoteCreation(initial);
       void get().refreshChatSessions()
         .then(async () => {
           if (get().hydratedUserId !== userId) return;
@@ -266,12 +268,17 @@ export function AppProvider({
       }
     };
     const requestSync = () => void flush().catch(() => undefined);
-    window.addEventListener("online", requestSync);
+    const reconnect = () => {
+      if (useAppStore.getState().hydratedUserId !== userId) return;
+      sync.retryPendingCreations();
+      requestSync();
+    };
+    window.addEventListener("online", reconnect);
     window.addEventListener("focus", requestSync);
     requestSync();
     return () => {
       active = false;
-      window.removeEventListener("online", requestSync);
+      window.removeEventListener("online", reconnect);
       window.removeEventListener("focus", requestSync);
     };
   }, [hydratedUserId, serverSyncReady, userId]);

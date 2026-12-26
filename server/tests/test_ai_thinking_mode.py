@@ -37,7 +37,7 @@ class AIThinkingModeTest(unittest.IsolatedAsyncioTestCase):
             chunk = {"choices": [{"delta": {"content": "回答"}, "finish_reason": "stop"}]}
             return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
         message = {"content": self.answers.pop(0)}
-        return httpx.Response(200, json={"choices": [{"message": message}]})
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": message}]})
 
     def assert_disabled(self, count):
         self.assertEqual(len(self.requests), count)
@@ -78,7 +78,7 @@ class AIThinkingModeTest(unittest.IsolatedAsyncioTestCase):
         for stream in (False, True):
             body = ai._completion_body(messages=[], stream=stream, max_tokens=1200, temperature=0.3)
             old = {k: v for k, v in body.items() if k != "thinking"}
-            name = "stream-chat" if stream else "complete-chat"
+            name = ai.CHAT_STREAM_CACHE if stream else ai.COMPLETION_CACHE
             self.assertNotEqual(ai_cache_key(name, old), ai_cache_key(name, body))
 
     def test_local_hindsight_launcher_uses_the_same_policy(self):

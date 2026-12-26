@@ -170,6 +170,7 @@ async def _complete_with_retry(messages: list[dict], *, max_tokens: int, tempera
                 trace["outputChars"] = len(content or "")
                 if not (content or "").strip():
                     trace["errorType"] = "EmptyModelResponse"
+                    raise ValueError("模型返回了空内容")
                 return content
         except ValueError as error:
             if str(error) != ERR_RATE_LIMITED or attempt >= len(delays):
@@ -208,8 +209,6 @@ async def _generate_section(draft: NoteDraft, section: NoteDraftSection, *, link
         temperature=0.55,
         link=link, action="generate", **details,
     )
-    if not first_pass.strip():
-        raise ValueError("模型返回了空内容")
 
     review_requirements = generation_request
     with link.scope() if link else nullcontext():
@@ -232,7 +231,7 @@ async def _generate_section(draft: NoteDraft, section: NoteDraftSection, *, link
         link=link, action="review", **details,
     )
     from app.services.heading_numbers import unnumber_generated_headings
-    return unnumber_generated_headings(reviewed.strip() or first_pass.strip())
+    return unnumber_generated_headings(reviewed.strip())
 
 
 async def _claim_one() -> tuple[str, str, str | None] | None:

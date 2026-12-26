@@ -59,6 +59,85 @@ let shouldFailCopy = true;
 let offlineApi = false;
 const browser = await chromium.launch({ executablePath: process.env.NOTEFLOW_BROWSER_EXECUTABLE || undefined, headless: true });
 try {
+  // A fresh workspace has no saved tree until the last page arrives.
+  const fresh = await browser.newContext();
+  const page = await fresh.newPage();
+  const first = [original, ...Array.from({length: 199}, (_, i) => record("f" + i, "标题", ""))]
+    .map(({content, contentHash, ...meta}) => meta);
+  const writes = [];
+  const creates = [];
+  const newWrites = [];
+  const created = record("new-note", "新笔记", "");
+  let release;
+  const secondPage = new Promise(resolve => { release = resolve; });
+  await fresh.route("**/*", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const reply = json => route.fulfill({json});
+    if (url.hostname !== "noteflow.localhost") return route.abort();
+    if (url.pathname === "/") return route.fulfill({body: html, contentType: "text/html"});
+    if (url.pathname === "/bundle.js") return route.fulfill({body: code, contentType: "text/javascript"});
+    if (url.pathname === "/api/categories") return reply({categories: [], catalogVersion: "v2-1"});
+    if (url.pathname === "/api/notes" && request.method() === "POST") {
+      creates.push(request.postDataJSON());
+      if (creates.length === 1) return route.abort("internetdisconnected");
+      return reply({note: {...created, creationContentHash: created.contentHash}});
+    }
+    if (url.pathname === "/api/notes/new-note") {
+      if (request.method() === "PUT") {
+        newWrites.push(request.postDataJSON());
+        return reply({note: record(created.id, created.title, newWrites.at(-1).content)});
+      }
+      return reply({note: created});
+    }
+    if (url.pathname === "/api/notes") {
+      if (!url.searchParams.has("cursor")) return reply({notes: first, nextCursor: "next", snapshotVersion: "v2-1"});
+      await secondPage;
+      return reply({notes: [unopened], snapshotVersion: "v2-1"});
+    }
+    if (url.pathname === "/api/notes/note") {
+      if (request.method() === "PUT") {
+        const data = request.postDataJSON();
+        writes.push(data);
+        return reply({note: record("note", original.title, data.content)});
+      }
+      return reply({note: original});
+    }
+    return reply({sessions: [], sections: []});
+  });
+  const openFirst = async () => {
+    await page.waitForFunction(() => window.testState?.store.getState().treeData.length === 200);
+    await page.evaluate(() => window.testState.store.getState().setSelectedFileId("note"));
+    await page.waitForFunction(() => window.testState.store.getState().fileContents.note !== undefined);
+  };
+  await page.goto("http://noteflow.localhost/");
+  await openFirst();
+  await page.getByTestId("tiptap-editor-content").getByText("原始内容").waitFor();
+  await page.evaluate(() => window.testState.editor.commands.setContent("首屏未保存", { contentType: "markdown" }));
+  await page.reload();
+  await openFirst();
+  assert.equal(writes.length, 0);
+  assert.equal(await page.evaluate(() => window.testState.store.getState().fileContents.note), "首屏未保存");
+  await page.getByTestId("tiptap-editor-content").getByText("首屏未保存").waitFor();
+  release();
+  await page.waitForFunction(() => window.testState.store.getState().noteSaveStates.note?.status === "saved");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].content, "首屏未保存");
+  assert.equal(writes[0].expectedContentHash, original.contentHash);
+  await page.evaluate(() => {
+    const s = window.testState.store.getState();
+    s.addNode(null, {id:"new-note", name:"新笔记.md", type:"file", content:""});
+    s.setSelectedFileId("new-note");
+  });
+  await page.waitForFunction(() => window.testState.store.getState().workspaceIssues.length === 1);
+  await page.evaluate(() => window.testState.store.getState().updateFileContent("new-note", "创建前输入"));
+  await page.reload();
+  await page.waitForFunction(() => window.testState?.store.getState().noteSaveStates["new-note"]?.status === "saved");
+  assert.deepEqual(creates, [creates[0], creates[0]], "Reload replays the exact original POST");
+  assert.deepEqual(newWrites.map(w => [w.content, w.expectedContentHash]), [["创建前输入", created.contentHash]]);
+  assert.equal(await page.evaluate(() => window.testState.store.getState().fileContents["new-note"]), "创建前输入");
+  await fresh.close();
+
   const context = await browser.newContext({ viewport: { width: 1280, height: 850 } });
   const a = await context.newPage();
   const b = await context.newPage();

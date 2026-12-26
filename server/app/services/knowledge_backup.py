@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 from app.config import cfg
 from app.database import AsyncSessionLocal
 from app.services.directory import lock_directory, visible_parents
-from app.models.db import User, NoteCategory, Note, NoteVersion, NoteAttachment, IntegrationOutbox
+from app.models.db import NoteCategory, Note, NoteVersion, NoteAttachment, IntegrationOutbox
 from app.services.attachment_policy import safe_filename, validated_content_type
 from app.services.attachment_service import cleanup_intent
 from app.services.object_storage import build_object_storage
@@ -232,7 +232,16 @@ async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: st
             objects[row.id] = (new_id, key, intent)
         await session.commit()
     async with AsyncSessionLocal() as session:
-        await session.get(User, user_id, with_for_update=True)
+        # Hold only this attempt's private cleanup rows while writing files.
+        # A rollback (including a lost receipt race) leaves their cleanup due.
+        for old, (_, key, intent) in objects.items():
+            job = await session.get(IntegrationOutbox, intent.id, with_for_update=True)
+            if job is None or job.status != 'attachment_pending': raise ValueError('导入准备已过期，请重试')
+            await storage.put(key, decoded[old])
+            await session.delete(job)
+        # Same owner lock as all other directory writers. Taking a User row
+        # lock first would deadlock against their foreign-key checks.
+        await lock_directory(session, user_id)
         existing = await session.scalar(select(IntegrationOutbox).where(IntegrationOutbox.idempotency_key == receipt_key))
         if existing:
             if existing.payload['digest'] != digest: raise ValueError('同一导入请求不能更换文件')
@@ -249,12 +258,6 @@ async def import_knowledge(user_id: str, backup: KnowledgeBackup, request_id: st
         category_ids = await ids(NoteCategory, backup.categories)
         note_ids = await ids(Note, backup.notes)
         attachment_ids = {old: item[0] for old, item in objects.items()}
-        for old, (_, key, intent) in objects.items():
-            job = await session.get(IntegrationOutbox, intent.id, with_for_update=True)
-            if job is None or job.status != 'attachment_pending': raise ValueError('导入准备已过期，请重试')
-            await storage.put(key, decoded[old])
-            await session.delete(job)
-        await lock_directory(session, user_id)
         pending = list(backup.categories)
         while pending:
             unresolved = {r.id for r in pending}

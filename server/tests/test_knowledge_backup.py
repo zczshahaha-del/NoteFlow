@@ -1,4 +1,5 @@
 from datetime import datetime
+import asyncio
 import base64
 import hashlib
 import json
@@ -71,6 +72,43 @@ class KnowledgeBackupTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(safe['selectedNoteId'],'__proto__')
         backup.notes[0].content='different'
         with self.assertRaises(ValueError):await service.import_knowledge('other',backup,'same-request')
+
+    async def test_slow_staging_does_not_hold_directory_or_duplicate_import(self):
+        if self.engine.dialect.name != 'postgresql':
+            self.skipTest('needs concurrent PostgreSQL transactions')
+        await self.seed()
+        package = await service.export_knowledge('owner')
+        storage = service.build_object_storage(self.folder.name)
+        entered, release = asyncio.Event(), asyncio.Event()
+        put = storage.put
+
+        async def slow_once(key, data):
+            if not entered.is_set():
+                entered.set()
+                await release.wait()
+            await put(key, data)
+
+        async def restore():
+            return await service.import_knowledge('other', package, 'overlap')
+
+        with patch.object(service, 'build_object_storage', return_value=storage), patch.object(storage, 'put', slow_once):
+            first = asyncio.create_task(restore())
+            try:
+                await asyncio.wait_for(entered.wait(), 5)
+                second = await asyncio.wait_for(restore(), 4)
+            finally:
+                release.set()
+                original = await asyncio.wait_for(first, 5)
+        self.assertEqual(original, second)
+        # Dispatch only the redundant upload cleanup. The attachment fixture
+        # deliberately has no search tables for the committed import's index job.
+        async with self.sessions.begin() as db:
+            cleanup = (await db.scalars(select(IntegrationOutbox).filter_by(status="attachment_pending"))).one()
+            await fixture.dispatch_outbox(db, cleanup)
+            await fixture.OutboxRepository(db).succeed(cleanup)
+        exported = await service.export_knowledge('other')
+        self.assertEqual((len(exported.notes), len(exported.attachments)), (1, 1))
+        self.assertEqual(len(list((Path(self.folder.name)/'other').glob('*'))), 1)
 
     async def test_commit_failure_rolls_back_entire_import_and_worker_cleans_files(self):
         await self.seed();backup=await service.export_knowledge('owner')

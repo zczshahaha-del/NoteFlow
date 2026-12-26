@@ -26,7 +26,7 @@ class AiCacheFailureTest(unittest.IsolatedAsyncioTestCase):
         self.redis.set.side_effect = RedisConnectionError("write unavailable")
         provider = MagicMock()
         provider.__aenter__.return_value.post = AsyncMock(return_value=httpx.Response(
-            200, json={"choices": [{"message": {"content": "模型返回的正文"}}]},
+            200, json={"choices": [{"finish_reason": "stop", "message": {"content": "模型返回的正文"}}]},
         ))
         messages = [{"role": "user", "content": "缓存断开后仍应收到回答"}]
         with patch.object(ai.httpx, "AsyncClient", return_value=provider):

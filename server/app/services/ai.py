@@ -30,7 +30,8 @@ logger = logging.getLogger(__name__)
 ERR_NOT_CONFIGURED = "DeepSeek API Key is not configured on server"
 ERR_RATE_LIMITED = "AI_RATE_LIMITED"
 
-# Older entries may contain a prefix cached on a clean but premature EOF.
+# Older entries may contain truncated output from EOF or a token limit.
+COMPLETION_CACHE = "complete-chat-v2"
 CHAT_STREAM_CACHE = "stream-chat-v2"
 NOTE_STREAM_CACHE = "stream-note-v2"
 
@@ -301,6 +302,23 @@ async def stream_chat(payload: ChatRequest) -> AsyncIterator[dict]:
         await set_cached_ai_text(cache_key, "".join(parts).strip())
 
 
+def _checked_completion_text(data: dict) -> str:
+    choices = data.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise IncompleteStream()
+    choice = choices[0]
+    reason = choice.get("finish_reason")
+    if reason != "stop":
+        raise IncompleteStream(reason)
+    message = choice.get("message")
+    if not isinstance(message, dict) or message.get("refusal") or message.get("tool_calls"):
+        raise IncompleteStream()
+    content = message.get("content")
+    if not isinstance(content, str) or not content.strip():
+        raise IncompleteStream()
+    return content
+
+
 async def complete_chat(
     messages: list[dict],
     *,
@@ -319,7 +337,7 @@ async def complete_chat(
         temperature=_clamp_temperature(temperature),
         response_format=response_format,
     )
-    cache_key = ai_cache_key("complete-chat", body)
+    cache_key = ai_cache_key(COMPLETION_CACHE, body)
     cached = await get_cached_ai_text(cache_key)
     if cached is not None:
         record_provider_usage("deepseek", "completion", cache_hit=True)
@@ -343,8 +361,14 @@ async def complete_chat(
             )
             if resp.status_code != 200:
                 raise ValueError(f"DeepSeek API error: {resp.text}")
-            data = resp.json()
-            usage = data.get("usage") or {}
+            try:
+                data = resp.json()
+            except ValueError:
+                raise IncompleteStream() from None
+            if not isinstance(data, dict) or "error" in data:
+                raise IncompleteStream()
+            # A truncated completion can still incur provider charges.
+            usage = data["usage"] if isinstance(data.get("usage"), dict) else {}
             input_tokens = int(usage.get("prompt_tokens") or _message_tokens(messages))
             output_tokens = int(usage.get("completion_tokens") or 0)
             record_provider_usage(
@@ -352,11 +376,7 @@ async def complete_chat(
                 estimated_cost_usd=_llm_cost(input_tokens, output_tokens),
             )
             record_metric("provider", "completion", duration_ms=(asyncio.get_running_loop().time() - started) * 1000)
-            choices = data.get("choices") or []
-            if not choices:
-                return ""
-            message = choices[0].get("message") or {}
-            content = str(message.get("content") or "")
+            content = _checked_completion_text(data)
             await set_cached_ai_text(cache_key, content)
             return content
 

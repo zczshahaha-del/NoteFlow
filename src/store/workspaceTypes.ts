@@ -12,6 +12,7 @@ export type CenterMode = "note" | "draft" | "edit";
 export type ChatMode = "chat" | "ask_notes";
 
 export interface DraftCommand {
+  memoryEnabled: boolean;
   id: string;
   action: "generate_outline" | "regenerate_outline" | "revise_body" | "generate_all" | "stop" | "cancel";
   draftId?: string;
