@@ -115,3 +115,80 @@ class KnowledgeBackupTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(response.status_code,200,response.text);self.assertTrue(response.json()['ok'])
             bad=await client.post('/api/knowledge-backup/import',headers={**self.headers(),'X-Import-Id':'bad'},json={'notes':[{'title':'invalid'}]})
             self.assertEqual(bad.status_code,422)
+
+    async def test_large_library_independent_markdown_and_complete_snapshot(self):
+        await self.seed()
+        async with self.sessions.begin() as s:
+            s.add_all(Note(id=f'n{i}', user_id='owner', title=f'T{i}', content='text') for i in range(500))
+        app = FastAPI()
+        app.include_router(routes.router, prefix='/api')
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test',
+                                    headers=self.headers()) as client:
+            self.assertEqual((await client.get('/api/knowledge-backup')).status_code, 409)
+            result = await client.get('/api/knowledge-backup?volumes=true')
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(json.loads(result.content.split(b'\n', 1)[1])['version'], 3)
+            async with self.sessions() as s:
+                obj = await s.scalar(select(NoteAttachment))
+                Path(self.folder.name, obj.storage_key).unlink()
+            result = await client.get('/api/knowledge-backup/markdown')
+            self.assertEqual(result.status_code, 200)
+            self.assertEqual(len(result.json()['notes']), 501)
+            self.assertFalse(result.json().get('versions') or result.json().get('attachments'))
+            scoped = await client.get('/api/knowledge-backup/markdown?noteId=original-note')
+            self.assertEqual([n['id'] for n in scoped.json()['notes']], ['original-note'])
+            self.assertEqual((await client.get('/api/knowledge-backup?volumes=true')).status_code, 409)
+
+    async def test_large_history_exceeds_v2_bytes_but_fits_volumes(self):
+        await self.seed()
+        async with self.sessions.begin() as s:
+            s.add_all(NoteVersion(id=f'v{i}', note_id='original-note', user_id='owner', title='旧',
+                                  content='v'*6100) for i in range(4500))
+        app = FastAPI()
+        app.include_router(routes.router, prefix='/api')
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://test',
+                                    headers=self.headers()) as client:
+            self.assertEqual((await client.get('/api/knowledge-backup')).status_code, 409)
+            result = await client.get('/api/knowledge-backup?volumes=true')
+            self.assertEqual(result.status_code, 200)
+            manifest, raw = result.content.split(b'\n', 1)
+            self.assertGreater(len(json.loads(manifest)['parts']), 1)
+            self.assertEqual(len(json.loads(raw)['versions']), 4501)
+
+    async def test_parts_are_owner_scoped_checked_and_atomic(self):
+        from app.services import backup_volumes as volumes
+        await self.seed()
+        snapshot = await service.export_knowledge("owner", volumes=True)
+        with patch.object(volumes, "PART_BYTES", 512):
+            header, raw = volumes.pack(snapshot).split(b"\n", 1)
+        pieces = [raw[i:i+512] for i in range(0, len(raw), 512)]
+        self.assertGreater(len(pieces), 1)
+        app = FastAPI()
+        app.include_router(routes.router, prefix="/api")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            async def send(index=None, *, owner="other", data=None):
+                query = "commit=true" if index is None else f"part={index}"
+                body = header if index is None else header+b"\n"+(pieces[index] if data is None else data)
+                return await client.post("/api/knowledge-backup/import?"+query, content=body,
+                                         headers={**self.headers(owner), "X-Import-Id": "transfer"})
+
+            self.assertEqual((await send(0, data=b"bad")).status_code, 422)
+            for i in reversed(range(1, len(pieces))):
+                self.assertEqual((await send(i)).status_code, 200)
+            self.assertEqual((await send()).status_code, 422)
+            async with self.sessions() as db:
+                self.assertEqual(await db.scalar(select(func.count()).select_from(Note).filter_by(user_id="other")), 0)
+            self.assertEqual((await send(0)).status_code, 200)
+            self.assertEqual((await send(0)).status_code, 200)
+            self.assertEqual((await send(owner="owner")).status_code, 422)
+            ok = await send()
+            self.assertEqual(ok.status_code, 200, ok.text)
+            self.assertEqual(ok.json()["attachmentsCreated"], 1)
+            for i in range(len(pieces)):
+                await send(i)
+            self.assertEqual((await send()).json(), ok.json())
+            async with self.sessions() as db:
+                self.assertEqual(await db.scalar(select(func.count()).select_from(Note).filter_by(user_id="other")), 1)
+                self.assertEqual(await db.scalar(select(func.count()).select_from(NoteVersion).filter_by(user_id="other")), 1)
+                self.assertEqual(await db.scalar(select(func.count()).select_from(NoteAttachment).filter_by(user_id="other")), 1)
+            self.assertNotIn("other", volumes._uploads)

@@ -93,7 +93,7 @@ def main() -> int:
                 _run([sys.executable, "-m", "alembic", "-c", "server/alembic.ini", "upgrade", "head"],
                      env={"DB_NAME": name, "PYTHONPATH": str(ROOT / "server")})
                 head = _psql(args.container, args.user, name, "SELECT version_num FROM alembic_version")
-                if head != "20261213_0015" or _psql(args.container, args.user, name, sql) != source_counts:
+                if head != "20261227_0016" or _psql(args.container, args.user, name, sql) != source_counts:
                     raise RuntimeError(f"migration result mismatch at {head}")
                 versions.append(f"{old} → {head}")
             checks.append({"name": "restore", "passed": True, "detail": f"笔记、记忆计数一致 {source_counts}"})

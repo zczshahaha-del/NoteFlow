@@ -635,9 +635,12 @@ class DatabaseIntegrationTest(unittest.TestCase):
                 async with AsyncSessionLocal.begin() as session:
                     session.add(User(id=owner, email=user.email, display_name=user.display_name))
                     await session.flush()
-                    session.add(Note(id=uuid.uuid4().hex, user_id=owner, title="old", content="",
-                                     idempotency_key=markers["idempotencyKey"], deleted_at=datetime.utcnow()))
-                with patch.dict(app.dependency_overrides, {get_current_user: lambda: user}):
+                    collision = uuid.uuid4().hex
+                    session.add(Note(id=collision, user_id=owner, title="old", content=""))
+                # A deleted creation key is now a handled 410. Force a genuine
+                # unrelated INSERT error, outside the idempotency recovery path.
+                with patch.dict(app.dependency_overrides, {get_current_user: lambda: user}), \
+                        patch("app.routers.notes.random_id", return_value=collision):
                     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
                         with self.assertLogs(level="INFO") as captured:
                             response = await client.post("/api/notes", json=markers, headers={"X-Trace-Id": "trace-65"})

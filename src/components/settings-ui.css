@@ -140,7 +140,7 @@
 .nf-settings-system .nf-email-form label { display: block; margin-bottom: 6px; color: var(--nf-muted); font-size: var(--nf-font-caption, 12px); }
 .nf-settings-system .nf-email-controls { display: flex; align-items: stretch; gap: 8px; }
 .nf-settings-system .nf-email-controls .nf-input { flex: 1; min-height: 38px; margin: 0; padding-block: 6px; }
-.nf-settings-system .nf-email-controls .nf-input:focus-visible { outline: 1px solid var(--nf-ui-focus) !important; outline-offset: -1px; }
+.nf-settings-system .nf-email-form .nf-input:focus-visible { outline: 1px solid var(--nf-ui-focus) !important; outline-offset: -1px; }
 .nf-settings-system .nf-email-controls .nf-button { flex: none; white-space: nowrap; }
 .nf-settings-system .nf-email-verification { margin-top: 14px; }
 .nf-settings-system .nf-input { display: block; width: 100%; min-width: 0; margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--nf-line); border-radius: var(--nf-radius-control, 9px); color: var(--nf-text); background: var(--nf-surface); }

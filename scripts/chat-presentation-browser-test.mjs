@@ -226,7 +226,7 @@ try{
     const openDelete=async title=>{await historyMenu.getByRole('button',{name:'删除'+title,exact:true}).click();await deleteDialog.waitFor();assert.equal(await historyTrigger.getAttribute('aria-expanded'),'true')};
     await openDelete('资料整理');
     assert(await deleteDialog.getByRole('button',{name:'取消',exact:true}).evaluate(n=>document.activeElement===n));
-    await page.keyboard.press('Shift+Tab');assert(await deleteDialog.getByRole('button',{name:'删除',exact:true}).evaluate(n=>document.activeElement===n));
+    await page.keyboard.press('Shift+Tab');assert(await deleteDialog.getByRole('button',{name:'预览彻底删除',exact:true}).evaluate(n=>document.activeElement===n));
     await page.keyboard.press('Tab');assert(await deleteDialog.getByRole('button',{name:'取消',exact:true}).evaluate(n=>document.activeElement===n));
     await page.keyboard.press('Escape');await deleteDialog.waitFor({state:'detached'});
     await historySearch.evaluate(n=>new Promise(resolve=>requestAnimationFrame(()=>resolve(document.activeElement===n)))).then(focused=>assert(focused));
@@ -234,12 +234,12 @@ try{
     await openDelete('资料整理');await deleteDialog.getByRole('button',{name:'取消',exact:true}).click();await deleteDialog.waitFor({state:'detached'});
     assert.equal(await historyTrigger.getAttribute('aria-expanded'),'true','Clicking cancel is not an outside click');
     await openDelete('资料整理');await page.evaluate(()=>window.presentationTest.failDelete=true);
-    await deleteDialog.getByRole('button',{name:'删除',exact:true}).click();await deleteDialog.getByText('合成删除失败',{exact:true}).waitFor();
+    await deleteDialog.getByRole('button',{name:'仅归档',exact:true}).click();await deleteDialog.getByText('合成删除失败',{exact:true}).waitFor();
     assert.equal(await historyTrigger.getAttribute('aria-expanded'),'true');assert.equal(await historyMenu.locator('.nf-history-row').count(),1,'Failure retains the row');
     await page.evaluate(()=>window.presentationTest.holdDelete=true);
-    await deleteDialog.getByRole('button',{name:'删除',exact:true}).click();
+    await deleteDialog.getByRole('button',{name:'仅归档',exact:true}).click();
     await page.waitForFunction(()=>Boolean(window.presentationTest.finishDelete));
-    assert(await deleteDialog.getByRole('button',{name:'删除',exact:true}).isDisabled());
+    assert(await deleteDialog.getByRole('button',{name:'仅归档',exact:true}).isDisabled());
     await page.keyboard.press('Escape');assert.equal(await deleteDialog.count(),1,'Busy deletion cannot be dismissed and submitted twice');
     await page.evaluate(()=>window.presentationTest.finishDelete());await deleteDialog.waitFor({state:'detached'});
     assert.equal(await historyTrigger.getAttribute('aria-expanded'),'true');assert.equal(await historySearch.inputValue(),'资料');
@@ -247,11 +247,11 @@ try{
     await page.waitForFunction(()=>document.activeElement?.getAttribute('aria-label')==='搜索历史对话');
     await historySearch.fill('');
     await page.evaluate(()=>{const a=window.presentationTest;a.chat.chatSessions.push({id:'history-next',title:'后续对话',updatedAt:'2026-10-10T02:50:00+08:00'});a.render()});
-    await openDelete('当前对话');await deleteDialog.getByRole('button',{name:'删除',exact:true}).click();await deleteDialog.waitFor({state:'detached'});
+    await openDelete('当前对话');await deleteDialog.getByRole('button',{name:'仅归档',exact:true}).click();await deleteDialog.waitFor({state:'detached'});
     assert.equal(await page.evaluate(()=>window.presentationTest.agent.agentSessionId),'history-next');
     assert.equal(await historyTrigger.getAttribute('aria-expanded'),'true','Automatic fallback after deleting the active chat must not dismiss history');
     if(process.env.NOTEFLOW_CHAT_SCREENSHOT_DIR)await page.locator('#root').screenshot({path:process.env.NOTEFLOW_CHAT_SCREENSHOT_DIR+'/history-delete-retained-'+(mobile?'mobile':'desktop')+'.png'});
-    await openDelete('后续对话');await deleteDialog.getByRole('button',{name:'删除',exact:true}).click();await deleteDialog.waitFor({state:'detached'});
+    await openDelete('后续对话');await deleteDialog.getByRole('button',{name:'仅归档',exact:true}).click();await deleteDialog.waitFor({state:'detached'});
     await historyMenu.getByText('没有找到对话',{exact:true}).waitFor();
     assert.equal(await historyTrigger.getAttribute('aria-expanded'),'true','An empty history stays open with the new-chat entry');
     assert.deepEqual(await page.evaluate(()=>window.presentationTest.deletes),['history-other','history-other','history-current','history-next']);

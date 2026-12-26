@@ -345,10 +345,16 @@ try {
   await act(async () => useAppStore.setState({ chatLoading: false, chatMessages: [userMessage, { ...assistantMessage, text: "请求失败，请稍后重试。" }] }));
   assert.equal(conversationStatus(), null);
   assert.match(conversationContainer.querySelector('.chat-markdown').textContent, /请求失败/);
+  await act(async () => useAppStore.setState({ chatMessages: [userMessage,
+    { ...assistantMessage, text:"找到一条", retrievalStatus:"degraded", retrievalReasons:["vector_timeout"], sources:[{noteId:"n",noteTitle:"测试"}] }] }));
+  assert.match(conversationContainer.querySelector('[data-retrieval-status="degraded"]').textContent,/仅依据可用来源/);
   const changeComposerInput = async (value) => act(async () => {
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(composerInput, value);
     composerInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   });
+  const skipMemory = Array.from(conversationContainer.querySelectorAll('button')).find(button=>button.textContent==="本次停用记忆");
+  await act(async () => skipMemory.click());
+  assert.equal(skipMemory.getAttribute("aria-pressed"), "true");
   await changeComposerInput("继续解释");
   assert.equal(conversationContainer.querySelector('button[aria-label="发送"]').disabled, false);
   await act(async () => composerInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
@@ -362,6 +368,8 @@ try {
   assert.equal(sentMessages[0][0], "继续解释");
   assert.equal(sentMessages[0][1].contextScope, "current_note");
   assert.equal(sentMessages[0][2].mode, "chat");
+  assert.equal(sentMessages[0][2].memoryEnabled, false);
+  assert.equal(skipMemory.getAttribute("aria-pressed"), "false");
   assert.equal(composerInput.value, "");
   const modeTrigger = conversationContainer.querySelector('.nf-chat-mode');
   await act(async () => modeTrigger.click());
@@ -600,7 +608,7 @@ try {
     ],
     async renameChatSession(id, title) { historyCalls.push(["rename", id, title]); },
     async switchChatSession(id) { historyCalls.push(["switch", id]); },
-    async deleteChatSession(id) { historyCalls.push(["delete", id]); },
+    async deleteChatSession(id, proof) { historyCalls.push(["delete", id, proof]); },
   }));
   const historyTrigger = conversationContainer.querySelector('button[aria-haspopup="menu"]');
   await act(async () => historyTrigger.click());
@@ -666,7 +674,21 @@ try {
   assert.equal(historyCalls.length, 1, "deletion still requires confirmation");
   const historyDeleteDialog = conversationContainer.querySelector('[role="dialog"][aria-label="删除对话"]');
   assert.ok(historyDeleteDialog);
-  await act(async () => Array.from(historyDeleteDialog.querySelectorAll('button')).find(button => button.textContent === "取消").click());
+  assert.match(historyDeleteDialog.textContent,/学习任务会继续/);
+  const deleteButton = text => Array.from(historyDeleteDialog.querySelectorAll('button')).find(b=>b.textContent===text);
+  globalThis.fetch = window.fetch = async url => {
+    assert.match(String(url), /history-other\/deletion-preview$/);
+    return Response.json({messages:2,runs:1,checkpoints:0,graphRows:1,sources:1,jobs:1,external:1,copies:0,confirmation:"proof"});
+  };
+  await act(async () => deleteButton("预览彻底删除").click());
+  assert.equal(historyCalls.length,1);
+  assert.match(historyDeleteDialog.textContent,/2 条消息/);
+  assert.ok(!deleteButton("仅归档"));
+  await act(async () => deleteButton("确认彻底删除").click());
+  assert.deepEqual(historyCalls.at(-1), ["delete","history-other","proof"]);
+  globalThis.fetch = window.fetch = testFetch;
+  await act(async () => historyMenu.querySelector('button[aria-label="删除历史对话"]').click());
+  await act(async () => Array.from(conversationContainer.querySelectorAll('[aria-label=删除对话] button')).find(button => button.textContent === "取消").click());
   await act(async () => historyMenu.querySelector('.nf-history-name').dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
   assert.equal(historyTrigger.getAttribute('aria-expanded'), "false");
   assert.equal(document.activeElement === historyTrigger, true);
@@ -1061,7 +1083,8 @@ try {
     const payload = options.body ? JSON.parse(options.body) : null;
     apiCalls.push({ path, method, payload, search: new URL(String(input), "http://127.0.0.1").search });
     let data = {}, status = 200;
-    if(path === "/api/knowledge-backup") data={format:'noteflow-knowledge-backup',version:2,exportedAt:new Date().toISOString(),categories:[],notes:[],versions:[],attachments:[]};
+    if(path === "/api/knowledge-backup/markdown") data={categories:[],notes:[]};
+    else if(path === "/api/knowledge-backup") data={format:'noteflow-knowledge-backup',version:2,exportedAt:new Date().toISOString(),categories:[],notes:[],versions:[],attachments:[]};
     else if(path === "/api/knowledge-backup/import") {
       importRequests.push({payload,requestId:options.headers['X-Import-Id']});
       return new Promise(resolve=>{importResolve=resolve;});
@@ -1163,9 +1186,15 @@ try {
   });
   await clickAccount(settingAction("发送验证码"));
   assert.equal(activeSettings().querySelector('input[autocomplete="one-time-code"]').value, "123456");
+  assert.equal(settingAction("确认更换").disabled, true);
+  const ownerProof = activeSettings().querySelector('input[id$="-owner-code"]');
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value").set.call(ownerProof, "654321");
+    ownerProof.dispatchEvent(new dom.window.Event("input", {bubbles:true}));
+  });
   await clickAccount(settingAction("确认更换"));
   assert.equal(changedSession.user.email, "new@example.com");
-  assert.ok(apiCalls.some(call => call.path.endsWith("/email-change/confirm") && call.payload.code === "123456" && call.payload.email === 'new@example.com'));
+  assert.ok(apiCalls.some(call => call.path.endsWith("/email-change/confirm") && call.payload.oldCode === "654321" && call.payload.code === "123456" && call.payload.email === 'new@example.com'));
   assert.equal(activeSettings().querySelector('input[type="email"]'), null);
   assert.doesNotMatch(activeSettings().textContent, /登录设备|有效会话/);
   assert.ok(!apiCalls.some(({ path }) => path.startsWith("/api/auth/sessions")));
@@ -1228,6 +1257,7 @@ try {
   assert.match(activeSettings().textContent,/正文未同步/);
   await act(async()=>useAppStore.setState({noteSaveStates:{}}));
   await clickAccount(settingAction("导出 Markdown 文件"));
+  assert.equal(apiCalls.at(-1).path, "/api/knowledge-backup/markdown");
   await clickAccount(settingAction("导出知识库备份"));
   assert.match(downloads[0].name, /\.zip$/); assert.ok(downloads[0].size > 0);
   assert.match(downloads[1].name, /\.json$/); assert.ok(downloads[1].size > 0);
@@ -1235,7 +1265,7 @@ try {
   dom.window.HTMLAnchorElement.prototype.click = originalLinkClick;
   assert.ok(settingAction("选择文件"));
   const importInput = activeSettings().querySelector('input[type="file"]');
-  assert.ok(!importInput.multiple && importInput.accept.includes(".zip"));
+  assert.ok(importInput.multiple && importInput.accept.includes(".zip") && importInput.accept.includes(".nfbpart"));
   Object.defineProperty(importInput, "files", { configurable: true, value: [{ name: "导入验证.md", text: async () => "# 导入验证\n\n测试正文" }] });
   await act(async () => importInput.dispatchEvent(new dom.window.Event("change", { bubbles: true })));
   assert.equal(importRequests.length, 1);
@@ -1266,12 +1296,25 @@ try {
   assert.match(activeSettings().textContent, /待恢复笔记/);
   await clickAccount(activeSettings().querySelector('button[aria-label="恢复 待恢复笔记"]'));
   assert.equal(restoredId, "trash-test");
+  await clickAccount(settingAction("导入与导出"));
+  let finishDownload;
+  const blockedExport = new Promise(resolve => { finishDownload = resolve; });
+  globalThis.fetch = window.fetch = async url => String(url).endsWith("/api/knowledge-backup") ? blockedExport : accountFetch(url);
+  await clickAccount(settingAction("导出知识库备份"));
   await clickAccount(settingAction("关闭设置"));
   await waitExit();
   await clickAccount(accountTrigger);
   await clickAccount(action(accountPanel(), "退出登录"));
   assert.equal(signOutCalls, 1);
   await act(async () => accountRoot.unmount()); accountContainer.remove();
+  let lateDownload = false;
+  URL.createObjectURL = () => { lateDownload = true; return "blob:test-export"; };
+  dom.window.HTMLAnchorElement.prototype.click = () => {};
+  await act(async () => { finishDownload(await accountFetch("/api/knowledge-backup")); await new Promise(resolve => setTimeout(resolve,0)); });
+  assert.equal(lateDownload, false, "logout cancels pending private downloads");
+  URL.createObjectURL = originalCreateUrl;
+  dom.window.HTMLAnchorElement.prototype.click = originalLinkClick;
+  globalThis.fetch = window.fetch = accountFetch;
 
   const compactAccountContainer = document.createElement("div"); document.body.appendChild(compactAccountContainer);
   const compactAccountRoot = createRoot(compactAccountContainer);

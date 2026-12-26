@@ -194,3 +194,29 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await reconcile(config))["queued"], 2)
                 await self.drain()
                 self.assertEqual((await reconcile(config))["queued"], 0)
+
+    async def test_status_is_scoped_and_never_fabricates_citations(self):
+        self.enterContext(patch.object(cfg, "RAG_VECTOR_ENABLED", True))
+        await self.create()
+        retrieve = configured_rag_service().retrieve
+        scoped = await retrieve(RagRequest(self.user.id, "无关词", note_id=self.key, limit_note_excerpts=True))
+        self.assertIn("索引", scoped.context_text)
+        self.assertIn(A, scoped.context_text)
+        self.assertEqual(scoped.sources, [])
+        self.assertEqual(scoped.retrieval_status, "index_pending")
+        other = await retrieve(RagRequest(self.user.id, "HAZEL", note_id="another-note"))
+        self.assertEqual(other.retrieval_status, "no_match")
+        self.assertNotIn(A,other.context_text)
+        await self.drain()
+        with patch("app.rag.pipeline.retrieval.vector_retrieve", side_effect=TimeoutError):
+            partial = await retrieve(RagRequest(self.user.id, "HAZEL alpha"))
+        self.assertTrue(partial.sources)
+        self.assertEqual(partial.retrieval_status, "degraded")
+        self.assertIn("vector_timeout",partial.retrieval_reasons)
+        async with S.begin() as db:
+            (await db.get(RagIndexState, self.key)).status = "failed"
+        failed = await retrieve(RagRequest(self.user.id, "HAZEL"))
+        self.assertEqual(failed.sources, [])
+        self.assertIn("index_failed", failed.retrieval_reasons)
+        self.assertIn("重建", failed.context_text)
+        self.assertNotIn(A, failed.context_text)

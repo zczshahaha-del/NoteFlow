@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from sqlalchemy import and_, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import load_only
 
 from app.services.note_indexing import profile
@@ -11,17 +12,35 @@ from app.repositories.base import Repository, require_user_id
 
 
 class NoteRepository(Repository):
-    async def get_active_by_idempotency_key(self, user_id: str, idempotency_key: str) -> Note | None:
+    async def get_by_creation_key(self, user_id: str, idempotency_key: str) -> Note | None:
         user_id = require_user_id(user_id)
         return await self.session.scalar(
             select(Note)
             .where(
                 Note.user_id == user_id,
                 Note.idempotency_key == idempotency_key,
-                Note.deleted_at.is_(None),
             )
             .limit(1)
         )
+
+    async def insert_or_replay(self, user_id: str, note: Note, *, explicit_id: bool) -> Note | None:
+        """Return the new object, an owned winner, or None for a conflicting ID."""
+        owner = require_user_id(user_id)
+        if note.user_id != owner:
+            raise ValueError("note owner mismatch")
+        key = note.idempotency_key
+        try:
+            async with self.session.begin_nested():
+                self.session.add(note)
+                await self.session.flush()
+            return note
+        except IntegrityError as error:
+            # A caller-supplied ID can hit the primary key before the creation
+            # key. A generated ID collision or unrelated constraint must escape.
+            name = getattr(error.orig.__cause__, "constraint_name", None)
+            if not ((key and name == "uq_notes_user_idempotency") or (explicit_id and name == "notes_pkey")):
+                raise
+            return await self.get_by_creation_key(owner, key) if key else None
 
     async def get_active(self, user_id: str, note_id: str) -> Note | None:
         user_id = require_user_id(user_id)
@@ -164,14 +183,19 @@ class NoteRepository(Repository):
             )
         )
 
-    async def list_versions(self, user_id: str, note_id: str) -> list[NoteVersion]:
-        user_id = require_user_id(user_id)
-        result = await self.session.execute(
-            select(NoteVersion)
-            .where(NoteVersion.note_id == note_id, NoteVersion.user_id == user_id)
-            .order_by(NoteVersion.created_at.desc())
-        )
-        return list(result.scalars().all())
+    async def list_versions(self, user_id: str, note_id: str, limit: int, cursor: str | None):
+        from sqlalchemy import tuple_
+        v = NoteVersion
+        scope = (v.note_id == note_id, v.user_id == require_user_id(user_id))
+        query = select(v).where(*scope).options(load_only(
+            v.id, v.note_id, v.title, v.change_summary, v.source, v.created_at, raiseload=True))
+        if cursor:
+            stamp = await self.session.scalar(select(v.created_at).where(*scope, v.id == cursor))
+            if stamp is None:
+                raise ValueError("invalid version cursor")
+            query = query.where(tuple_(v.created_at, v.id) < tuple_(stamp, cursor))
+        rows = await self.session.scalars(query.order_by(v.created_at.desc(), v.id.desc()).limit(limit+1))
+        return list(rows)
 
     async def get_version(self, user_id: str, note_id: str, version_id: str) -> NoteVersion | None:
         user_id = require_user_id(user_id)

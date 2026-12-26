@@ -199,12 +199,13 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
     },
 
     refreshChatSessions: async () => {
+      const owner = get().hydratedUserId;
       set({ chatSessionsLoading: true });
       try {
         const sessions = await listChatSessions(60);
-        set({ chatSessions: sessions });
+        if (get().hydratedUserId === owner) set({ chatSessions: sessions });
       } finally {
-        set({ chatSessionsLoading: false });
+        if (get().hydratedUserId === owner) set({ chatSessionsLoading: false });
       }
     },
 
@@ -278,9 +279,11 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
       }));
     },
 
-    deleteChatSession: async (sessionId) => {
+    deleteChatSession: async (sessionId, confirmation) => {
+      const owner = get().hydratedUserId;
       if (get().chatLoading && get().agentSessionId === sessionId) get().stopGeneration();
-      await deleteChatSessionRequest(sessionId);
+      await deleteChatSessionRequest(sessionId, confirmation);
+      if (get().hydratedUserId !== owner) return;
       const remaining = get().chatSessions.filter((item) => item.id !== sessionId);
       set({ chatSessions: remaining });
       if (get().agentSessionId !== sessionId) return;
@@ -403,7 +406,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
           history: state.chatMessages
             .filter(message => requestPageState.contextScope !== "none" || !isNoteSourcedReply(message))
             .map(({ role, text }) => ({ role, text })),
-          memoryEnabled: isMemoryEnabled(),
+          memoryEnabled: options?.memoryEnabled !== false && isMemoryEnabled(),
         };
         set(current => ({ chatMessages: current.chatMessages.map(message =>
           message.id === assistantMsg.id ? { ...message, replyRequest } : message) }));
@@ -706,8 +709,7 @@ export function createChatSessionActions(useAppStore: WorkspaceStore, sync: Note
                 message.id === assistantMsg.id
                   ? {
                       ...message,
-                      contextMode: context.contextMode,
-                      sources: context.sources,
+                      ...context,
                     }
                   : message
               ),

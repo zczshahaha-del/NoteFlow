@@ -40,11 +40,19 @@ try {
   assert.equal(requests.filter(r => r.method === 'POST' && r.body.id === 'committed').length, 1, 'Lost response retry reuses the existing category');
 
   store.getState().addNode(null, { id: 'draft', type: 'file', name: '草稿.md', content: '' });
-  await reply(await take('POST'), { error: '创建未同步' }, 503);
+  const firstCreate = await take('POST');
+  await reply(firstCreate, { error: '创建未同步' }, 503);
   store.setState({ selectedFileId: 'draft' });store.getState().updateFileContent('draft', '重试保留输入');
   store.getState().retryWorkspaceOperation(store.getState().workspaceIssues[0].id);
-  const createRetry = await take('POST');assert.equal(createRetry.body.content, '重试保留输入');assert(createRetry.body.idempotencyKey);
-  await reply(createRetry, { note: { id: 'draft', title: '草稿', content: '重试保留输入', tags: [], indexStatus: 'indexed' } });
+  const createRetry = await take('POST');
+  assert.deepEqual(createRetry.body, firstCreate.body, 'POST must replay the original intent');
+  assert(createRetry.body.idempotencyKey);
+  await reply(createRetry, { note: { id: 'draft', title: '草稿', content: '其他端', contentHash: 'later', creationContentHash: 'original', tags: [] } });
+  await new Promise(resolve => setTimeout(resolve, 720));
+  const followUp = await take('PUT');
+  assert.equal(followUp.body.content, '重试保留输入');
+  assert.equal(followUp.body.expectedContentHash, 'original');
+  await reply(followUp, { note: { id: 'draft', title: '草稿', content: '重试保留输入', contentHash: 'edited', tags: [], indexStatus: 'indexed' } });
   assert.equal(store.getState().fileContents.draft, '重试保留输入');assert.equal(store.getState().noteSaveState.status, 'saved');
   assert.equal(store.getState().workspaceIssues.length, 0);
   console.log(JSON.stringify({ ok: true, cases: 5, syntheticOnly: true }));

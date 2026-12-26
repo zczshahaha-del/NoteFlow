@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import "./menu-ui.css";
 import MemorySettings from "./MemorySettings";
 import {
@@ -17,10 +17,9 @@ import {
   UserRound,
   X,
 } from "lucide-react";
-import { loadTrash, syncKnowledgeBeforeBackup } from "../store";
-import { exportKnowledgeBackup, importKnowledgeBackup } from "../services/knowledgeBackup";
+import { clearSyncedNotesForLogout, loadTrash, syncKnowledgeBeforeBackup } from "../store";
+import { exportKnowledgeBackup, exportMarkdown, importKnowledgeBackup, readVolumes, volumeFile, type Archive, type ImportSource } from "../services/knowledgeBackup";
 import { backupAsTree, parseKnowledgeBackup } from "../utils/knowledgeBackup";
-import type { KnowledgeBackup } from "../utils/knowledgeBackup";
 import { useWorkspaceSlice } from "../store/selectors";
 import {
   isMemoryEnabled,
@@ -91,6 +90,7 @@ export default function AccountMenu({
   const [emailOpen, setEmailOpen] = useState(false);
   const [emailDraft, setEmailDraft] = useState("");
   const [emailCode, setEmailCode] = useState("");
+  const [oldCode, setOldCode] = useState("");
   const [emailCodeSent, setEmailCodeSent] = useState(false);
   const [emailLoading, setEmailLoading] = useState(false);
   const [emailError, setEmailError] = useState("");
@@ -101,14 +101,24 @@ export default function AccountMenu({
   const [importStatus, setImportStatus] = useState("");
   const [exportStatus, setExportStatus] = useState("");
   const [dataBusy, setDataBusy] = useState(false);
-  const dataOwner = useRef(userEmail);
-  const pendingImport = useRef<{backup: KnowledgeBackup; requestId:string} | null>(null);
-  dataOwner.current = userEmail;
-  useEffect(() => {
+  const dataOwner = useRef<symbol | null>(null);
+  const [archive, setArchive] = useState<Archive | null>(null);
+  const [onlyCurrent, setOnlyCurrent] = useState(false);
+  const pendingImport = useRef<{backup: ImportSource; requestId:string} | null>(null);
+  useLayoutEffect(() => {
+    // Logging out unmounts this menu. A delayed response must never start
+    // a download or upload the next part on a subsequent session.
+    dataOwner.current = Symbol();
     pendingImport.current = null;
+    setArchive(null);
+    setOnlyCurrent(false);
     setDataBusy(false);
     setImportStatus("");
     setExportStatus("");
+    return () => {
+      dataOwner.current = null;
+      pendingImport.current = null;
+    };
   }, [userEmail]);
   const accountRef = useRef<HTMLDivElement>(null);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
@@ -122,7 +132,7 @@ export default function AccountMenu({
   const avatarText = Array.from(accountPrimary)[0].toLocaleUpperCase();
   const avatar = accountPrimary !== "我的账号" && /\p{L}/u.test(avatarText) ? avatarText : <UserRound size={17} strokeWidth={1.6} aria-hidden="true" />;
   const settingsScrollRef = useRef<HTMLDivElement>(null);
-  const { reloadWorkspace, deletedNotes, restoreDeletedNote } = useWorkspaceSlice();
+  const { reloadWorkspace, deletedNotes, restoreDeletedNote, selectedFileId } = useWorkspaceSlice();
   const [trashCursor, setTrashCursor] = useState<string>();
   const [trashError, setTrashError] = useState("");
   const [loadingTrash, setLoadingTrash] = useState(false);
@@ -198,17 +208,25 @@ export default function AccountMenu({
   }, [userEmail]);
 
   const handleExport = async (format: "zip" | "json") => {
-    const owner=userEmail;
+    const owner = dataOwner.current;
     setDataBusy(true);setExportStatus("正在导出…");
     try {
       await syncKnowledgeBeforeBackup();
       if(dataOwner.current!==owner)return;
-      const backup=await exportKnowledgeBackup();
-      if(dataOwner.current!==owner)return;
-      if(format==="zip") {
+      setArchive(null);
+      if (format === "zip") {
+        if (onlyCurrent && !selectedFileId) throw new Error("请先选择一篇笔记");
+        const backup = await exportMarkdown(onlyCurrent ? selectedFileId! : undefined);
+        if (dataOwner.current !== owner) return;
         const {treeData,fileContents}=backupAsTree(backup);
         downloadBlob(createKnowledgeZipBlob(treeData,fileContents),makeKnowledgeBackupName());
-      } else downloadBlob(new Blob([JSON.stringify(backup)],{type:"application/json"}),makeKnowledgeJsonName());
+      } else {
+        const result = await exportKnowledgeBackup(() => dataOwner.current === owner);
+        if (dataOwner.current !== owner) return;
+        setArchive(result.archive);
+        const name = makeKnowledgeJsonName();
+        downloadBlob(result.file, result.archive ? name.replace(/\.json$/, ".nfb") : name);
+      }
       setExportStatus("已导出");
     } catch(error) {if(dataOwner.current===owner)setExportStatus(error instanceof Error?error.message:"导出失败");}
     finally {if(dataOwner.current===owner)setDataBusy(false);}
@@ -217,8 +235,8 @@ export default function AccountMenu({
   const runImport = async () => {
     if(!pendingImport.current)return;
     const pending=pendingImport.current;
-    const owner=userEmail;
-    const result=await importKnowledgeBackup(pending.backup,pending.requestId);
+    const owner = dataOwner.current;
+    const result=await importKnowledgeBackup(pending.backup, pending.requestId, () => dataOwner.current === owner && pendingImport.current === pending);
     if(dataOwner.current!==owner||pendingImport.current!==pending)return;
     pendingImport.current=null;
     reloadWorkspace(result.selectedNoteId);
@@ -227,11 +245,16 @@ export default function AccountMenu({
 
   const handleImportKnowledge = async (files: FileList | null) => {
     if(!files?.length||dataBusy)return;
-    const owner=userEmail;
+    const owner = dataOwner.current;
     setDataBusy(true);setImportStatus("正在解析导入文件…");
     try {
       // One archive per transaction keeps retry identity and failures unambiguous.
-      const backup=await parseKnowledgeBackup(files[0]);
+      const separate = /\.nfbpart$/i.test(files[0].name);
+      if (files.length > 1 && !Array.from(files).every(f => /\.nfbpart$/i.test(f.name))) {
+        throw new Error("一次请选择一份备份，或同一份备份的全部分卷。");
+      }
+      const backup = separate || /\.nfb$/i.test(files[0].name)
+        ? await readVolumes(Array.from(files), separate) : await parseKnowledgeBackup(files[0]);
       if(dataOwner.current!==owner)return;
       pendingImport.current={backup,requestId:crypto.randomUUID()};
       setImportStatus("正在保存导入数据…");
@@ -241,7 +264,7 @@ export default function AccountMenu({
   };
 
   const retryImport = async () => {
-    const owner=userEmail;
+    const owner = dataOwner.current;
     setDataBusy(true);setImportStatus("正在重试导入…");
     try {await runImport();}
     catch(error){if(dataOwner.current===owner)setImportStatus(error instanceof Error?error.message:"导入失败");}
@@ -255,6 +278,7 @@ export default function AccountMenu({
     try {
       const result = await requestEmailChange(emailDraft.trim());
       setEmailCodeSent(true);
+      setOldCode(result.oldDevelopmentCode ?? "");
       setEmailMessage(result.message);
       if (result.developmentCode) {
         setEmailCode(result.developmentCode);
@@ -270,6 +294,7 @@ export default function AccountMenu({
   const toggleEmailForm = () => {
     setEmailDraft("");
     setEmailCode("");
+    setOldCode("");
     setEmailCodeSent(false);
     setEmailError("");
     setEmailMessage("");
@@ -281,13 +306,14 @@ export default function AccountMenu({
     setEmailMessage("");
     setEmailLoading(true);
     try {
-      const nextSession = await confirmEmailChange(emailDraft.trim(), emailCode.trim());
+      const nextSession = await confirmEmailChange(emailDraft.trim(), emailCode.trim(), oldCode.trim());
       onEmailChanged?.(nextSession);
       setEmailCodeSent(false);
       setEmailCode("");
       setEmailDraft("");
       setEmailOpen(false);
-      setEmailMessage("登录邮箱已更新");
+      setOldCode("");
+      setEmailMessage(nextSession.noticeSent === false ? "登录邮箱已更新，原邮箱通知未送达。" : "登录邮箱已更新");
       requestAnimationFrame(() => emailActionRef.current?.focus({ preventScroll: true }));
     } catch (error) {
       setEmailError(error instanceof Error ? error.message : "邮箱验证失败");
@@ -388,7 +414,7 @@ export default function AccountMenu({
                 </div>}
                 {settingsPage === "memory" && <>
                   <div className="nf-settings-line">
-                    <div><h3>长期记忆</h3><p>让 AI 在之后的对话中参考记住的内容。</p></div>
+                    <div><h3>长期记忆</h3><p>开启后可从对话中学习。关闭后停止学习和调用，已保存的记忆仍可单独删除。</p></div>
                     <button type="button" role="switch" className="nf-switch" onClick={() => void handleMemoryEnabledChange()}
                       disabled={memorySettingLoading} aria-checked={memoryEnabledState} aria-label="长期记忆"><span /></button>
                   </div>
@@ -410,7 +436,7 @@ export default function AccountMenu({
                   </div>
                   {emailOpen && <form className="nf-email-form" id={accountPanelId + "-email-form"} noValidate onSubmit={event => {
                     event.preventDefault();
-                    if (!emailLoading && canSubmitEmail && (!emailCodeSent || emailCode.length === 6)) {
+                    if (!emailLoading && canSubmitEmail && (!emailCodeSent || (emailCode.length === 6 && oldCode.length === 6))) {
                       void (emailCodeSent ? handleConfirmEmail() : handleRequestEmailCode());
                     }
                   }}>
@@ -418,6 +444,7 @@ export default function AccountMenu({
                     <div className="nf-email-controls">
                       <input ref={emailInputRef} id={accountPanelId + "-email"} type="email" autoComplete="email" required disabled={emailLoading}
                         value={emailDraft} onChange={event => {
+                          setOldCode("");
                           setEmailDraft(event.target.value);
                           setEmailCodeSent(false);
                           setEmailCode("");
@@ -429,11 +456,15 @@ export default function AccountMenu({
                       </button>}
                     </div>
                     {emailCodeSent && <div className="nf-email-verification">
-                      <label htmlFor={accountPanelId + "-code"}>邮箱验证码</label>
+                      <label htmlFor={accountPanelId + "-owner-code"}>原邮箱验证码</label>
+                      <input id={accountPanelId + "-owner-code"} className="nf-input" value={oldCode} disabled={emailLoading}
+                        onChange={event => setOldCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                        autoComplete="off" maxLength={6} inputMode="numeric" placeholder="原邮箱收到的 6 位验证码" />
+                      <label htmlFor={accountPanelId + "-code"}>新邮箱验证码</label>
                       <div className="nf-email-controls">
                         <input ref={emailCodeRef} id={accountPanelId + "-code"} value={emailCode} onChange={event => setEmailCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
                           disabled={emailLoading} inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="nf-input" placeholder="6 位验证码" />
-                        <button type="submit" className="nf-button nf-primary" disabled={emailLoading || emailCode.length !== 6}>
+                        <button type="submit" className="nf-button nf-primary" disabled={emailLoading || emailCode.length !== 6 || oldCode.length !== 6}>
                           {emailLoading ? "验证中…" : "确认更换"}
                         </button>
                       </div>
@@ -446,19 +477,42 @@ export default function AccountMenu({
 
                 {settingsPage === "data" && <>
                   <div className="nf-settings-line">
-                    <div><h3>导入笔记</h3><p>支持 Markdown、ZIP 和知识库备份。</p></div>
+                    <div><h3>导入笔记</h3><p>支持 Markdown、ZIP、JSON 和 NFB。分卷请一次选全。</p></div>
                     <button type="button" className="nf-button nf-settings-action" disabled={dataBusy || !!pendingImport.current} onClick={() => importInputRef.current?.click()}>选择文件</button>
-                    <input ref={importInputRef} type="file" accept=".md,.markdown,.zip,.json,text/markdown,application/zip,application/json" hidden onChange={(event) => void handleImportKnowledge(event.target.files)} />
+                    <input ref={importInputRef} type="file" multiple accept=".md,.markdown,.zip,.nfb,.nfbpart,.json,text/markdown,application/zip,application/json" hidden onChange={(event) => void handleImportKnowledge(event.target.files)} />
                   </div>
                   {importStatus && <p className="nf-notice" role="status">{importStatus}</p>}
                   {pendingImport.current && !dataBusy && <div className="flex gap-2"><button type="button" className="nf-button" onClick={() => void retryImport()}>重试导入</button><button type="button" className="nf-button" onClick={() => {pendingImport.current=null;setImportStatus("已停止重试，请刷新确认服务端结果");}}>停止重试</button></div>}
                   <div className="nf-settings-line">
-                    <div><h3>导出 Markdown 文件</h3><p id={accountPanelId + "-export-markdown"}>导出笔记正文，便于在其他软件里阅读。</p></div>
+                    <div><h3>导出 Markdown 文件</h3><p id={accountPanelId + "-export-markdown"}>导出笔记正文，不含历史与附件。</p>
+                      {selectedFileId && <label className="text-xs"><input type="checkbox" checked={onlyCurrent}
+                        onChange={e => setOnlyCurrent(e.target.checked)} /> 仅当前笔记</label>}</div>
                     <button type="button" className="nf-button nf-settings-action" aria-label="导出 Markdown 文件" aria-describedby={accountPanelId + "-export-markdown"} disabled={dataBusy} onClick={() => void handleExport("zip")}>导出</button>
                   </div>
                   <div className="nf-settings-line">
                     <div><h3>导出知识库备份</h3><p id={accountPanelId + "-export-backup"}>用于恢复目录、笔记、历史版本和附件。不含聊天与长期记忆。</p></div>
                     <button type="button" className="nf-button nf-settings-action" aria-label="导出知识库备份" aria-describedby={accountPanelId + "-export-backup"} disabled={dataBusy} onClick={() => void handleExport("json")}>导出</button>
+                  </div>
+                  {archive && <div className="nf-notice">
+                    已下载包含全部分卷的 NFB。也可逐卷另存，恢复时请同时选中全部分卷。
+                    <div className="flex flex-wrap gap-2">{archive.parts.map((_, i) => (
+                      <button key={i} type="button" className="nf-button" onClick={() =>
+                        downloadBlob(volumeFile(archive, i), `noteflow-${JSON.parse(archive.header).sha256.slice(0,8)}-${i+1}.nfbpart`)}>
+                        第 {i+1} 卷
+                      </button>))}</div>
+                  </div>}
+                  <div className="nf-settings-line">
+                    <div><h3>共用设备</h3><p>清除本账号已同步的本机笔记副本并退出。未同步时会停止清除。</p></div>
+                    <button type="button" className="nf-button nf-settings-action" disabled={dataBusy} onClick={async () => {
+                      setDataBusy(true);
+                      try {
+                        const owner = dataOwner.current;
+                        await clearSyncedNotesForLogout();
+                        if (dataOwner.current === owner) await onSignOut();
+                      } catch (error) {
+                        setExportStatus(error instanceof Error ? error.message : "未完成清除，请检查同步状态。");
+                      } finally { setDataBusy(false); }
+                    }}>清除并退出</button>
                   </div>
                   {exportStatus && <p className="nf-notice" role="status">{exportStatus}</p>}
                   <button type="button" ref={trashButtonRef} className="nf-row nf-settings-trash-entry" onClick={() => setSettingsPage("trash")}><span>从回收站恢复</span><span className="nf-row-end">{trashCount || ""}<ChevronRight size={15} aria-hidden="true" /></span></button>

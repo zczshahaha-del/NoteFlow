@@ -13,7 +13,7 @@ export function emptyKnowledgeBackup(): KnowledgeBackup {
   return {format:'noteflow-knowledge-backup', version:2, exportedAt:new Date().toISOString(), categories:[],notes:[],versions:[],attachments:[]};
 }
 
-export function backupAsTree(backup: KnowledgeBackup): {treeData: FileNode[]; fileContents: Record<string,string>} {
+export function backupAsTree(backup: Pick<KnowledgeBackup, "categories" | "notes">): {treeData: FileNode[]; fileContents: Record<string,string>} {
   const folders = new Map(backup.categories.filter(r=>!r.deletedAt).map(r=>[r.id,{id:r.id,name:r.name,type:'folder' as const,children:[] as FileNode[]}]));
   const root: FileNode[]=[];
   for (const row of [...backup.categories].sort((a,b)=>a.sortOrder-b.sortOrder)) {

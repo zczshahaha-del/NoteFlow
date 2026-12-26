@@ -7,6 +7,7 @@ from typing import Optional
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.directory import lock_directory
 from app.models.db import Note, NoteVersion
 from app.repositories.notes import NoteRepository
 from app.services.markdown_index import index_note_now
@@ -86,6 +87,8 @@ def check_note_version(note: Note, expected_hash: str | None, expected_time: str
 
 
 async def apply_note_changes(session: AsyncSession, user_id: str, note_id: str, changes: NoteChanges) -> Note:
+    if changes.category_provided:
+        await lock_directory(session, user_id)
     repository = NoteRepository(session)
     note = await repository.get(user_id, note_id, include_deleted=True, for_update=True)
     if note is None:

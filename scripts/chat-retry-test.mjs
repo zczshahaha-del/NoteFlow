@@ -44,6 +44,14 @@ try {
     fileContents: { 'note-a': '原正文' }, chatSelection: null, centerMode: 'note', noteSaveState: { status: 'saved' } });
   const last = () => store.getState().chatMessages.slice(-1)[0];
   seed();
+  replies.push(() => stream([session("note_search"), {type:"context", contextMode:"rag_v2_library",
+    retrievalStatus:"degraded", retrievalReasons:["vector_timeout"], sources:[]}, delta("请重试"), done, "[DONE]"]));
+  await store.getState().sendMessage("查询", {contextScope:"knowledge_base"}, {mode:"ask_notes",memoryEnabled:false});
+  assert.equal(requests[0].memoryEnabled,false);
+  assert.equal(last().retrievalStatus,"degraded");
+  assert.deepEqual(last().retrievalReasons,["vector_timeout"]);
+  requests.length = 0;
+  seed();
   const history = [
     { id: 'ordinary-user', role: 'user', text: '我们先聊聊部署' },
     { id: 'ordinary-answer', role: 'assistant', text: '一般先检查配置' },

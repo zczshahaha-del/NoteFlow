@@ -72,6 +72,8 @@ export interface ChatMessage {
     noteTitle: string;
   };
   contextMode?: string;
+  retrievalStatus?: "matched" | "no_match" | "index_pending" | "degraded";
+  retrievalReasons?: string[];
   sources?: ChatSource[];
   agentSessionId?: string;
   agentRunId?: string;

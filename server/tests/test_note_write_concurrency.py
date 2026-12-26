@@ -147,7 +147,8 @@ class NoteWriteConcurrencyTest(unittest.IsolatedAsyncioTestCase):
             response = await client.post(path, json=current)
             self.assertEqual(response.json()["note"]["content"], BASE_CONTENT)
             history = (await notes.list_note_versions(self.note_id, self.user))["versions"]
-            self.assertCountEqual([item["content"] for item in history], [BASE_CONTENT, "B"])
+            details = [await notes.get_note_version(self.note_id, v["id"], self.user) for v in history]
+            self.assertCountEqual([row["version"]["content"] for row in details], [BASE_CONTENT, "B"])
             await notes.delete_note(self.note_id, self.user)
             self.assertEqual((await client.post(path, json=old)).status_code, 404)
 

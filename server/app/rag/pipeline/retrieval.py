@@ -480,12 +480,17 @@ async def _run_channel(
         }
 
 
-async def literal_retrieve(user_id, plan, note_id, limit):
-    from sqlalchemy import or_
+def literal_terms(plan):
     # Keep the original phrase when the planner splits an interrogative suffix.
     phrase = re.sub(r"(怎么办|怎么做|是什么|如何处理|有哪些)[？?。]*$", "", plan.normalized_query)
     terms = sorted({word for word in [phrase, *plan.terms] if len(word) >= 2},
                    key=lambda word: (-len(word), word))[:5]
+    return terms
+
+
+async def literal_retrieve(user_id, plan, note_id, limit):
+    from sqlalchemy import or_
+    terms = literal_terms(plan)
     if not terms:
         return []
     stmt = (select(RagNode, Note.title, Note.search_revision)

@@ -13,6 +13,7 @@ from redis.exceptions import RedisError
 
 from app import database as db
 from app.config import cfg
+from app.observability.context import current_trace
 
 MAX_MEMORY_CACHE_ITEMS = 256
 REDIS_CACHE_TIMEOUT_SECONDS = 0.25
@@ -23,7 +24,10 @@ _locks: dict[str, asyncio.Lock] = {}
 
 
 def _enabled() -> bool:
-    return cfg.AI_CACHE_ENABLED and cfg.AI_CACHE_TTL_SECONDS > 0
+    # Only standalone, non-request work may reuse shared completions.
+    trace = current_trace()
+    return (cfg.AI_CACHE_ENABLED and cfg.AI_CACHE_TTL_SECONDS > 0
+            and not (trace.request_id or trace.session_id or trace.run_id or trace.worker or trace.trace_id))
 
 
 def _canonical_json(value: object) -> str:
@@ -90,6 +94,9 @@ async def set_cached_ai_text(key: str, text: str):
 
 @asynccontextmanager
 async def ai_cache_lock(key: str) -> AsyncIterator[None]:
+    if not _enabled():
+        yield
+        return
     lock = _locks.get(key)
     if lock is None:
         lock = asyncio.Lock()

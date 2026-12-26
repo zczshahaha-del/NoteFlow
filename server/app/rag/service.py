@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Literal, Protocol
 
 
 @dataclass(frozen=True)
@@ -21,6 +21,23 @@ class RagResult:
     context_mode: str
     context_text: str
     sources: list[dict]
+    retrieval_status: Literal["matched", "no_match", "index_pending", "degraded"] | None = None
+    retrieval_reasons: tuple[str, ...] = ()
+
+    def status_fields(self) -> dict:
+        if not self.retrieval_status:
+            return {}
+        return {"retrievalStatus": self.retrieval_status, "retrievalReasons": list(self.retrieval_reasons)}
+
+
+def unavailable_answer(status: str, reasons) -> str:
+    if status == "index_pending":
+        return "相关笔记的索引还在更新，请稍后重试。"
+    if "index_failed" in reasons:
+        return "相关笔记的索引异常，请重建索引后重试。"
+    if status == "degraded":
+        return "本次检索未能完整执行，暂时无法确认是否有相关笔记，请稍后重试。"
+    return "我在你的笔记里没有找到相关内容。"
 
 
 class RagService(Protocol):

@@ -29,12 +29,16 @@ class GateCommand:
 CORE_STORE_COMMANDS = [
     GateCommand("core", "chat-stop-and-retry", ["npm", "run", "test:chat-retry"]),
     GateCommand("core", "draft-lifecycle", ["npm", "run", "test:draft-lifecycle"]),
+    GateCommand("core", "logout", ["node", "scripts/logout-test.mjs"]),
+    GateCommand("core", "backup-volumes", ["node", "scripts/backup-volumes-test.mjs"]),
+    GateCommand("core", "workspace-retry", ["node", "scripts/workspace-operation-test.mjs"]),
     GateCommand("core", "note-version-safety", ["node", "--test", "scripts/note-version-safety-test.mjs"]),
     GateCommand("core", "note-save-scheduler", ["npm", "run", "test:note-save-scheduler"]),
 ]
 
 CORE_BROWSER_COMMANDS = [
     GateCommand("build", "production-build", ["npm", "run", "build"]),
+    GateCommand("browser", "session-logout-recovery", ["npm", "run", "test:auth-session-ui"]),
     GateCommand("browser", "draft-two-tabs-and-save-retry", ["npm", "run", "test:draft-ui"]),
     GateCommand("browser", "note-two-tabs-and-offline-conflict", ["npm", "run", "test:note-conflict"]),
     GateCommand("browser", "note-save-failure-and-retry", ["npm", "run", "test:note-entry"]),

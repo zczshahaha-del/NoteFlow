@@ -14,6 +14,7 @@ from app.deps import CurrentUser, auth_token_from_request, get_current_user, pub
 from app.models.db import EmailLoginCode, User, UserSession
 from app.services.email_auth import (
     deliver_email_code,
+    notify_email_change,
     generate_email_code,
     hash_email_code,
     verify_email_code,
@@ -48,6 +49,8 @@ class AuthUserOut(BaseModel):
 class AuthResponse(BaseModel):
     user: AuthUserOut
     sessionExpiresAt: str
+    sessionId: str
+    noticeSent: Optional[bool] = None
 
 
 class SessionOut(BaseModel):
@@ -85,6 +88,14 @@ class EmailCodeConfirm(BaseModel):
     code: str
 
 
+class ChangeEmailConfirm(EmailCodeConfirm):
+    oldCode: str
+
+
+class LogoutRequest(BaseModel):
+    sessionId: str
+
+
 class RegisterPayload(EmailCodeConfirm):
     """Registration never accepts a password before email ownership is proven."""
 
@@ -93,6 +104,7 @@ class EmailCodeRequestResponse(BaseModel):
     ok: bool = True
     message: str
     developmentCode: Optional[str] = None
+    oldDevelopmentCode: Optional[str] = None
 
 
 def _client_ip(request: Request) -> Optional[str]:
@@ -186,6 +198,7 @@ def _auth_response(user: User, auth_session: UserSession) -> AuthResponse:
             displayName=user.display_name,
             emailVerified=user.email_verified_at is not None,
         ),
+        sessionId=auth_session.id,
         sessionExpiresAt=auth_session.expires_at.isoformat(),
     )
 
@@ -196,6 +209,7 @@ async def _issue_email_code(
     purpose: str,
     request: Request,
     user_id: Optional[str] = None,
+    binding: str = "",
 ) -> EmailCodeRequestResponse:
     now = datetime.utcnow()
     recent_after = now - timedelta(seconds=cfg.EMAIL_CODE_RESEND_SECONDS)
@@ -205,7 +219,7 @@ async def _issue_email_code(
         user_id=user_id,
         email=email,
         purpose=purpose,
-        code_hash=hash_email_code(email, code, purpose, user_id),
+        code_hash=hash_email_code(email, code, purpose, f"{user_id}:{binding}" if binding else user_id),
         requested_ip=_client_ip(request),
         expires_at=now + timedelta(minutes=cfg.EMAIL_CODE_TTL_MINUTES),
     )
@@ -274,7 +288,9 @@ async def _consume_email_code(
     purpose: str,
     session,
     user_id: Optional[str] = None,
-) -> None:
+    binding: str = "",
+    defer: bool = False,
+) -> EmailLoginCode:
     now = datetime.utcnow()
     user_condition = (
         EmailLoginCode.user_id == user_id
@@ -297,13 +313,16 @@ async def _consume_email_code(
     record = result.scalar_one_or_none()
     if record is None or record.attempt_count >= cfg.EMAIL_CODE_MAX_ATTEMPTS:
         raise HTTPException(status_code=400, detail="验证码无效或已过期。")
-    if not verify_email_code(email, code, purpose, record.code_hash, user_id):
+    identity = f"{user_id}:{binding}" if binding else user_id
+    if not verify_email_code(email, code, purpose, record.code_hash, identity):
         record.attempt_count += 1
         if record.attempt_count >= cfg.EMAIL_CODE_MAX_ATTEMPTS:
             record.used_at = now
         await session.commit()
         raise HTTPException(status_code=400, detail="验证码不正确，请重新输入。")
-    record.used_at = now
+    if not defer:
+        record.used_at = now
+    return record
 
 
 @router.post(
@@ -436,84 +455,77 @@ async def _confirm_email_identity(
     return _auth_response(user, auth_session)
 
 
-@router.post("/email-change/request", response_model=EmailCodeRequestResponse, response_model_exclude_none=True)
-async def request_email_change(
-    payload: EmailCodeRequest,
-    request: Request,
-    user: CurrentUser = Depends(get_current_user),
-):
+@router.post("/email-change/request", response_model=EmailCodeRequestResponse, response_model_exclude_none=True,
+             dependencies=[Depends(public_rate_limit("email_change", 8, 300))])
+async def request_email_change(payload: EmailCodeRequest, request: Request, user: CurrentUser = Depends(get_current_user)):
     email = normalize_email(payload.email)
     if not is_valid_email(email):
-        raise HTTPException(status_code=400, detail="请输入有效邮箱地址。")
+        raise HTTPException(400, "请输入有效邮箱地址。")
     async with AsyncSessionLocal() as session:
-        existing_result = await session.execute(
-            select(User).where(User.email == email, User.id != user.id)
-        )
-        if existing_result.scalar_one_or_none() is not None:
-            raise HTTPException(status_code=409, detail="该邮箱已经绑定其他账号。")
-    return await _issue_email_code(
-        email=email,
-        purpose="change_email",
-        request=request,
-        user_id=user.id,
-    )
+        current = await session.get(User, user.id)
+        if not user.session_id or current is None or not current.email_verified_at:
+            raise HTTPException(403, "请先通过原邮箱验证码登录。")
+        old = current.email
+        if email == old:
+            raise HTTPException(400, "请填写不同的新邮箱。")
+        if await session.scalar(select(User.id).where(User.email == email)):
+            raise HTTPException(409, "该邮箱已经绑定其他账号。")
+    # Both codes are bound to this account, session and exact new address.
+    binding = f"{user.session_id}:{email}"
+    proof = await _issue_email_code(email=old, purpose="change_owner", request=request,
+                                    user_id=user.id, binding=binding)
+    target = await _issue_email_code(email=email, purpose="change_email", request=request,
+                                     user_id=user.id, binding=binding)
+    return EmailCodeRequestResponse(message="请分别查收原邮箱和新邮箱的验证码。",
+                                    developmentCode=target.developmentCode,
+                                    oldDevelopmentCode=proof.developmentCode)
 
 
-@router.post("/email-change/confirm", response_model=AuthResponse)
-async def confirm_email_change(
-    payload: EmailCodeConfirm,
-    request: Request,
-    response: Response,
-    current_user: CurrentUser = Depends(get_current_user),
-):
+@router.post("/email-change/confirm", response_model=AuthResponse, response_model_exclude_none=True)
+async def confirm_email_change(payload: ChangeEmailConfirm, request: Request, response: Response,
+                               current_user: CurrentUser = Depends(get_current_user)):
     email = normalize_email(payload.email)
-    code = payload.code.strip()
-    if not is_valid_email(email) or len(code) != 6 or not code.isdigit():
-        raise HTTPException(status_code=400, detail="邮箱或验证码格式不正确。")
+    code, old_code = payload.code.strip(), payload.oldCode.strip()
+    if not is_valid_email(email) or any(len(c) != 6 or not c.isascii() or not c.isdigit() for c in (code, old_code)):
+        raise HTTPException(400, "邮箱或验证码格式不正确。")
     now = datetime.utcnow()
-
     async with AsyncSessionLocal() as session:
-        await _consume_email_code(
-            email=email,
-            code=code,
-            purpose="change_email",
-            session=session,
-            user_id=current_user.id,
-        )
-        existing_result = await session.execute(
-            select(User).where(User.email == email, User.id != current_user.id)
-        )
-        if existing_result.scalar_one_or_none() is not None:
-            raise HTTPException(status_code=409, detail="该邮箱已经绑定其他账号。")
-        user_result = await session.execute(select(User).where(User.id == current_user.id))
-        user = user_result.scalar_one()
+        user = await session.get(User, current_user.id, with_for_update=True)
+        if not user or not user.email_verified_at or not current_user.session_id:
+            raise HTTPException(403, "请先通过原邮箱验证码登录。")
+        auth_session = await session.get(UserSession, current_user.session_id, with_for_update=True)
+        if not auth_session or auth_session.user_id != user.id or auth_session.revoked_at or auth_session.expires_at <= now:
+            raise HTTPException(401, "当前登录已失效。")
+        old = user.email
+        binding = f"{auth_session.id}:{email}"
+        # A bad second code commits its attempt count. Defer consuming the first.
+        proof = await _consume_email_code(email=old, code=old_code, purpose="change_owner", session=session,
+                                          user_id=user.id, binding=binding, defer=True)
+        await _consume_email_code(email=email, code=code, purpose="change_email", session=session,
+                                  user_id=user.id, binding=binding)
+        proof.used_at = now
+        if email == old or await session.scalar(select(User.id).where(User.email == email)):
+            raise HTTPException(409, "该邮箱已绑定账号。")
         user.email = email
         user.email_verified_at = now
-        session_result = await session.execute(
-            select(UserSession).where(
-                UserSession.user_id == user.id,
-                UserSession.id != current_user.session_id,
-                UserSession.revoked_at.is_(None),
-            )
-        )
-        for other_session in session_result.scalars().all():
-            other_session.revoked_at = now
-        auth_session = None
-        if current_user.session_id:
-            current_session_result = await session.execute(
-                select(UserSession).where(UserSession.id == current_user.session_id)
-            )
-            auth_session = current_session_result.scalar_one_or_none()
-        if auth_session is None:
-            auth_session = _new_session(user.id, request)
-            session.add(auth_session)
-        await session.commit()
+        others = await session.scalars(select(UserSession).where(
+            UserSession.user_id == user.id, UserSession.id != auth_session.id, UserSession.revoked_at.is_(None)))
+        for other in others:
+            other.revoked_at = now
+        try:
+            await session.commit()
+        except IntegrityError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "23505":
+                raise
+            raise HTTPException(409, "该邮箱已绑定账号。") from None
 
-    _set_auth_cookie(
-        response,
-        create_token(user.id, user.email, user.display_name, auth_session.id),
-    )
-    return _auth_response(user, auth_session)
+    _set_auth_cookie(response, create_token(user.id, user.email, user.display_name, auth_session.id))
+    result = _auth_response(user, auth_session)
+    try:
+        result.noticeSent = await notify_email_change(old)
+    except Exception:
+        result.noticeSent = False
+    return result
 
 
 @router.post("/refresh", response_model=AuthResponse)
@@ -605,10 +617,12 @@ async def migrate_legacy_token(
 
 
 @router.post("/logout")
-async def logout(request: Request, response: Response):
+async def logout(request: Request, response: Response, target: LogoutRequest | None = None):
     token = auth_token_from_request(request)
     payload = decode_token(token, allow_expired=True) if token else None
     session_id = payload.get("sid") if payload else None
+    if target is not None and target.sessionId != session_id:
+        raise HTTPException(409, "会话已切换，未对新的登录执行退出。")
     if session_id:
         async with AsyncSessionLocal() as session:
             result = await session.execute(
@@ -618,7 +632,10 @@ async def logout(request: Request, response: Response):
             if auth_session and auth_session.revoked_at is None:
                 auth_session.revoked_at = datetime.utcnow()
                 await session.commit()
-    _clear_auth_cookie(response)
+    # A Set-Cookie on a late response would overwrite a subsequent login.
+    # Guarded clients rely on server revocation and an immediate local lock.
+    if target is None:
+        _clear_auth_cookie(response)
     return {"ok": True}
 
 
