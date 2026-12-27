@@ -221,8 +221,8 @@
   background: var(--nf-chat-soft);
 }
 .nf-ai-conversation .nf-chat-mode-menu {
-  bottom: calc(100% + 6px);
-  left: 14px;
+  /* Reserve a row inside the composer so the menu follows the button, not the draft height. */
+  margin-bottom: 5px;
   border: 0;
   border-radius: 13px;
   background: var(--nf-chat-surface);
