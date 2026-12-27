@@ -177,6 +177,7 @@ export default function AccountMenu({
   }, [userEmail]);
   const accountRef = useRef<HTMLDivElement>(null);
   const accountButtonRef = useRef<HTMLButtonElement>(null);
+  const focusFirstAction = useRef(false);
   const accountPanelRef = useRef<HTMLDivElement>(null);
   const accountPanelId = useId();
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -212,7 +213,10 @@ export default function AccountMenu({
   useEffect(() => {
     if (!accountOpen) return;
 
-    accountPanelRef.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
+    // A pointer opens the panel without selecting an action. Tab then enters it.
+    const panel = accountPanelRef.current;
+    const target = focusFirstAction.current ? panel?.querySelector("button") : panel;
+    target?.focus({ preventScroll: true });
 
     const handleOutsideInteraction = (event: Event) => {
       // Browser activation can focus the page itself without navigating away from the disclosure.
@@ -420,7 +424,10 @@ export default function AccountMenu({
   return (
     <div ref={accountRef} data-compact={compact} data-theme={themeMode} className="nf-settings-system account-menu-root relative shrink-0 overflow-visible w-full">
       <button ref={accountButtonRef} type="button" className="nf-account-trigger"
-        onClick={() => setAccountOpen((open) => !open)}
+        onClick={event => {
+          focusFirstAction.current = event.detail === 0;
+          setAccountOpen(open => !open);
+        }}
         aria-label={accountPrimary + "的账号菜单"} aria-expanded={accountOpen}
         aria-controls={accountPresent ? accountPanelId : undefined} aria-haspopup="dialog">
         <span className="nf-avatar" aria-hidden="true">{avatar}</span>
@@ -428,7 +435,7 @@ export default function AccountMenu({
       </button>
 
       {accountPresent && (
-        <div ref={accountPanelRef} id={accountPanelId} role="dialog" aria-label="账号操作"
+        <div ref={accountPanelRef} id={accountPanelId} tabIndex={-1} role="dialog" aria-label="账号操作"
           className="nf-account-popover" data-open={accountOpen} inert={!accountOpen} aria-hidden={!accountOpen || undefined}>
           <div className="nf-account-heading"><span className="nf-avatar" aria-hidden="true">{avatar}</span><span className="nf-username">{accountPrimary}</span></div>
           <div className="nf-account-separator" aria-hidden="true" />

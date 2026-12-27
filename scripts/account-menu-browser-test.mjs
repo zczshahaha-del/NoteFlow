@@ -83,13 +83,36 @@ try{
   const context=await browser.newContext({viewport:{width,height:720},hasTouch:width===320}),requests=[],errors=[];
   await context.route('**/*',r=>{requests.push(r.request().url());return r.abort();});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
-  await page.setContent('<html><head><style>'+css+' body{background:#fdfdfc}#anchor{position:absolute;left:12px;bottom:16px;width:236px}</style></head><body><div id="anchor"></div><script type="module">'+script+'</script></body></html>');
+  await page.setContent('<html><head><style>'+css+' body{background:#fdfdfc}#anchor{position:absolute;left:12px;bottom:16px;width:236px}</style></head><body><div class="directory-tree"><div id="anchor"></div></div><script type="module">'+script+'</script></body></html>');
   await page.locator('.nf-account-trigger').waitFor();const triggerBefore=await page.locator('.nf-account-trigger').boundingBox();
   await framelessLauncherCheck(page,width);
   await open(page);
   assert.equal(await page.locator('.nf-account-trigger').evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(0, 0, 0, 0)');
   assert.notEqual(await page.locator('.nf-account-trigger .nf-avatar').evaluate(n=>getComputedStyle(n).boxShadow),'none','Open menu keeps only circular feedback');
   const panel=page.locator('.nf-account-popover');
+  const settingsButton=panel.getByRole('button',{name:'设置',exact:true});
+  const focusPaint=button=>button.evaluate(el=>{
+    const css=getComputedStyle(el);
+    return {outline:css.outlineStyle,shadow:css.boxShadow};
+  });
+  // Modifier keys may switch Chromium to :focus-visible after a mouse click.
+  await page.keyboard.down('Shift');
+  assert.deepEqual(await focusPaint(settingsButton),{outline:'none',shadow:'none'},'No screenshot artifacts on the first menu item');
+  assert.equal(await panel.evaluate(el=>document.activeElement===el),true,'Pointer opens on the panel without preselecting an action');
+  await page.keyboard.up('Shift');
+  await page.keyboard.press('Tab');
+  assert.equal(await settingsButton.evaluate(el=>el===document.activeElement),true);
+  await settled(page);
+  assert.notEqual(await settingsButton.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.deepEqual(await focusPaint(settingsButton),{outline:'none',shadow:'none'});
+  await page.keyboard.press('Tab');
+  assert.equal(await panel.locator('.nf-account-signout').evaluate(el=>el===document.activeElement),true);
+  await page.keyboard.press('Escape');
+  await page.locator('.nf-account-trigger').press('Enter');
+  await settled(page);
+  assert.equal(await settingsButton.evaluate(el=>el===document.activeElement),true,'Keyboard opens directly on Settings');
+  await page.keyboard.press('Escape');
+  await open(page);
   assert.equal(await panel.locator('.nf-account-separator').count(),2);
   const geometry=await panel.evaluate(n=>({box:n.getBoundingClientRect().toJSON(),radius:getComputedStyle(n).borderRadius,avatar:n.querySelector('.nf-avatar').getBoundingClientRect().width,footer:document.querySelector('.nf-account-trigger .nf-avatar').getBoundingClientRect().width,rows:[...n.querySelectorAll('.nf-menu-item')].map(b=>b.getBoundingClientRect().height)}));
   assert.equal(geometry.box.width,224);assert.equal(geometry.radius,'12px');assert.equal(geometry.avatar,28);assert.equal(geometry.footer,34);
@@ -269,6 +292,8 @@ try{
   assert(await panel.evaluate(n=>n.getBoundingClientRect().top)>=0);assert.equal(await panel.evaluate(n=>getComputedStyle(n).overflowY),'auto');
   await page.emulateMedia({forcedColors:'active'});
   assert.equal(await panel.evaluate(n=>getComputedStyle(n).outlineStyle),'solid');
+  await page.keyboard.press('Tab');
+  assert.equal((await focusPaint(settingsButton)).outline,'solid','High contrast uses a visible keyboard outline');
   await panel.getByRole('button',{name:'设置',exact:true}).click();await settingsHome.waitFor();
   assert(await settingsHome.evaluate(n=>n.getBoundingClientRect().height<=240));
   await nav.getByRole('button',{name:'导入与导出',exact:true}).click();

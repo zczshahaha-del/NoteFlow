@@ -39,6 +39,7 @@ CORE_STORE_COMMANDS = [
 
 CORE_BROWSER_COMMANDS = [
     GateCommand("build", "production-build", ["npm", "run", "build"]),
+    GateCommand("browser", "account-menu", ["npm", "run", "test:account-menu"]),
     GateCommand("browser", "session-logout-recovery", ["npm", "run", "test:auth-session-ui"]),
     GateCommand("browser", "draft-brief-and-memory", ["npm", "run", "test:draft-brief"]),
     GateCommand("browser", "draft-two-tabs-and-save-retry", ["npm", "run", "test:draft-ui"]),
