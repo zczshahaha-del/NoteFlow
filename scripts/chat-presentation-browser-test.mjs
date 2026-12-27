@@ -70,9 +70,23 @@ try{
     const longDraft=await composerInput.inputValue();
     const chatOption=modeMenu.getByRole('option',{name:'对话',exact:true});
     const searchOption=modeMenu.getByRole('option',{name:'全库搜索',exact:true});
+    const composer=page.locator('.nf-chat-composer');
+    const assertModePosition=async(trigger,before)=>{
+      await modeMenu.evaluate(async n=>Promise.all(n.getAnimations().map(a=>a.finished)));
+      const [menu,button,field,frame]=await Promise.all(
+        [modeMenu,trigger,composerInput,composer].map(n=>n.boundingBox()));
+      const gap=button.y-menu.y-menu.height;
+      assert(gap>=4 && gap<=8,`Menu must stay beside its trigger, gap was ${gap}px`);
+      assert(Math.abs(menu.x-button.x)<=1,'Align the left edges of the menu and its trigger');
+      assert(menu.y>=field.y+field.height && menu.y>=frame.y,'Keep the menu inside the composer, clear of text');
+      assert(menu.x>=frame.x && menu.x+menu.width<=frame.x+frame.width,'Keep the full menu visible on narrow screens');
+      assert.deepEqual(button,before,'Opening the menu must not move the mode button');
+    };
     const openWithPointer=async trigger=>{
+      const before=await trigger.boundingBox();
       if(mobile) await trigger.tap(); else await trigger.click();
       await modeMenu.waitFor();
+      await assertModePosition(trigger,before);
       // Shift alone can turn a programmatically focused option into :focus-visible.
       await page.keyboard.down('Shift');
       const paint=await modeMenu.evaluate(menu=>[menu,...menu.querySelectorAll('[role="option"]')].map(n=>{
@@ -85,8 +99,6 @@ try{
       for(const item of paint.slice(1)) assert.equal(item.shadow,'none');
     };
     await openWithPointer(modeTrigger);
-    const modeBox=await modeMenu.boundingBox();
-    assert(modeBox.y+modeBox.height<=(await composerInput.boundingBox()).y,'The mode menu stays above the expanded input');
     await page.keyboard.press('Escape');
     await modeMenu.waitFor({state:'hidden'});
     assert.equal(await modeTrigger.evaluate(n=>n===document.activeElement),true);
@@ -111,6 +123,10 @@ try{
     await modeTrigger.waitFor();
     assert.equal(await composerInput.inputValue(),longDraft);
     await composerInput.fill('');assert.equal((await composerInput.boundingBox()).height,compactInput.height);
+    await openWithPointer(modeTrigger);
+    if(mobile) await composerInput.tap(); else await composerInput.click();
+    await modeMenu.waitFor({state:'hidden'});
+    assert.equal(await composerInput.evaluate(n=>n===document.activeElement),true);
 
     // Read-only retry is reachable on the latest failed answer only; stop isn't failure.
     await page.evaluate(()=>{const a=window.presentationTest;a.chat.chatMessages=[{id:'failed-reply',role:'assistant',text:'保留部分回答',streamState:'failed',errorText:'合成断流',replyRequest:{question:'原问题'}}];a.render()});
