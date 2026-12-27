@@ -8,6 +8,7 @@ import {
   Search,
   ChevronsRight,
   ChevronDown,
+  ChevronUp,
   Clock3,
   History,
   Loader2,
@@ -401,6 +402,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   const [input, setInput] = useState("");
   const [composerMode, setComposerMode] = useState<"chat" | "ask_notes">("chat");
   const activeComposerMode = chatSelection ? "chat" : composerMode;
+  const ModeChevron = activeComposerMode === "chat" ? ChevronUp : ChevronDown;
   const selectionTooLong = (chatSelection?.text.length ?? 0) > CHAT_SELECTION_LIMIT;
   const [skipMemory, setSkipMemory] = useState(false);
   const [modeMenuOpen, setModeMenuOpen] = useState(false);
@@ -1415,7 +1417,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
               >
                 {activeComposerMode === "ask_notes" ? <Search size={15} strokeWidth={1.7} /> : <MessageCircle size={15} strokeWidth={1.7} />}
                 <span>{activeComposerMode === "ask_notes" ? "全库搜索" : "对话"}</span>
-                <ChevronDown size={13} strokeWidth={1.7} />
+                <ModeChevron size={13} strokeWidth={1.7} />
               </button>
               {modeMenuOpen && (
                 <div className="nf-chat-mode-menu absolute bottom-full left-0 z-30 w-44 p-1.5" role="listbox" tabIndex={-1} aria-label="对话模式">

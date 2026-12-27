@@ -100,7 +100,10 @@ try{
       for(const item of paint.slice(1)) assert.equal(item.shadow,'none');
     };
     const draftGeometry=await composerGeometry(modeTrigger);
+    const chatChevron=modeTrigger.locator('svg.lucide-chevron-up');
+    assert.equal(await chatChevron.count(),1,'Chat points up while closed');
     await openWithPointer(modeTrigger);
+    assert.equal(await chatChevron.count(),1,'Chat still points up while open');
     await page.keyboard.press('Escape');
     await modeMenu.waitFor({state:'hidden'});
     assert.deepEqual(await composerGeometry(modeTrigger),draftGeometry);
@@ -117,6 +120,7 @@ try{
     await page.keyboard.press('Enter');
     const searchTrigger=page.getByRole('button',{name:'全库搜索',exact:true});
     await openWithPointer(searchTrigger);
+    assert.equal(await searchTrigger.locator('svg.lucide-chevron-down').count(),1,'Library search keeps its existing chevron');
     assert.equal(await searchOption.getAttribute('aria-selected'),'true');
     await page.keyboard.press('Escape');
     await page.emulateMedia({forcedColors:'active'});
