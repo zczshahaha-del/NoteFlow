@@ -84,9 +84,12 @@ try{
       assert.deepEqual(await composerGeometry(trigger),before,'Opening the menu must not resize or shift the composer');
     };
     const openWithPointer=async trigger=>{
+      const chevron=trigger.locator('svg.lucide-chevron-down');
+      assert.equal(await chevron.count(),1,'Mode selector points down while closed');
       const before=await composerGeometry(trigger);
       if(mobile) await trigger.tap(); else await trigger.click();
       await modeMenu.waitFor();
+      assert.equal(await chevron.count(),1,'Mode selector still points down while open');
       await assertModePosition(trigger,before);
       // Shift alone can turn a programmatically focused option into :focus-visible.
       await page.keyboard.down('Shift');
@@ -100,10 +103,7 @@ try{
       for(const item of paint.slice(1)) assert.equal(item.shadow,'none');
     };
     const draftGeometry=await composerGeometry(modeTrigger);
-    const chatChevron=modeTrigger.locator('svg.lucide-chevron-up');
-    assert.equal(await chatChevron.count(),1,'Chat points up while closed');
     await openWithPointer(modeTrigger);
-    assert.equal(await chatChevron.count(),1,'Chat still points up while open');
     await page.keyboard.press('Escape');
     await modeMenu.waitFor({state:'hidden'});
     assert.deepEqual(await composerGeometry(modeTrigger),draftGeometry);
@@ -120,7 +120,6 @@ try{
     await page.keyboard.press('Enter');
     const searchTrigger=page.getByRole('button',{name:'全库搜索',exact:true});
     await openWithPointer(searchTrigger);
-    assert.equal(await searchTrigger.locator('svg.lucide-chevron-down').count(),1,'Library search keeps its existing chevron');
     assert.equal(await searchOption.getAttribute('aria-selected'),'true');
     await page.keyboard.press('Escape');
     await page.emulateMedia({forcedColors:'active'});
