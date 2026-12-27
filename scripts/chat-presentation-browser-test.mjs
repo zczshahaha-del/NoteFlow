@@ -71,19 +71,20 @@ try{
     const chatOption=modeMenu.getByRole('option',{name:'对话',exact:true});
     const searchOption=modeMenu.getByRole('option',{name:'全库搜索',exact:true});
     const composer=page.locator('.nf-chat-composer');
+    const composerGeometry=async trigger=>Promise.all(
+      [composer,composerInput,trigger,composer.locator('.nf-chat-send')].map(n=>n.boundingBox()));
     const assertModePosition=async(trigger,before)=>{
       await modeMenu.evaluate(async n=>Promise.all(n.getAnimations().map(a=>a.finished)));
-      const [menu,button,field,frame]=await Promise.all(
-        [modeMenu,trigger,composerInput,composer].map(n=>n.boundingBox()));
+      const menu=await modeMenu.boundingBox();
+      const [frame,,button]=before;
       const gap=button.y-menu.y-menu.height;
-      assert(gap>=4 && gap<=8,`Menu must stay beside its trigger, gap was ${gap}px`);
+      assert(gap>=4 && gap<=8,`Menu must float above its trigger, gap was ${gap}px`);
       assert(Math.abs(menu.x-button.x)<=1,'Align the left edges of the menu and its trigger');
-      assert(menu.y>=field.y+field.height && menu.y>=frame.y,'Keep the menu inside the composer, clear of text');
-      assert(menu.x>=frame.x && menu.x+menu.width<=frame.x+frame.width,'Keep the full menu visible on narrow screens');
-      assert.deepEqual(button,before,'Opening the menu must not move the mode button');
+      assert(menu.y>=0 && menu.x>=frame.x && menu.x+menu.width<=frame.x+frame.width,'Keep the menu on screen');
+      assert.deepEqual(await composerGeometry(trigger),before,'Opening the menu must not resize or shift the composer');
     };
     const openWithPointer=async trigger=>{
-      const before=await trigger.boundingBox();
+      const before=await composerGeometry(trigger);
       if(mobile) await trigger.tap(); else await trigger.click();
       await modeMenu.waitFor();
       await assertModePosition(trigger,before);
@@ -98,12 +99,15 @@ try{
       assert.equal(paint[0].focused,true);
       for(const item of paint.slice(1)) assert.equal(item.shadow,'none');
     };
+    const draftGeometry=await composerGeometry(modeTrigger);
     await openWithPointer(modeTrigger);
     await page.keyboard.press('Escape');
     await modeMenu.waitFor({state:'hidden'});
+    assert.deepEqual(await composerGeometry(modeTrigger),draftGeometry);
     assert.equal(await modeTrigger.evaluate(n=>n===document.activeElement),true);
     assert.equal(await composerInput.inputValue(),longDraft);
     await page.keyboard.press('Enter');
+    await assertModePosition(modeTrigger,draftGeometry);
     assert.equal(await chatOption.evaluate(n=>n===document.activeElement),true);
     await page.keyboard.press('Tab');
     await searchOption.evaluate(async n=>Promise.all(n.getAnimations().map(a=>a.finished)));
@@ -123,9 +127,13 @@ try{
     await modeTrigger.waitFor();
     assert.equal(await composerInput.inputValue(),longDraft);
     await composerInput.fill('');assert.equal((await composerInput.boundingBox()).height,compactInput.height);
+    const emptyGeometry=await composerGeometry(modeTrigger);
     await openWithPointer(modeTrigger);
-    if(mobile) await composerInput.tap(); else await composerInput.click();
+    // Tap the exposed portion of the input, outside the floating list.
+    const rightEdge={position:{x:compactInput.width-12,y:compactInput.height/2}};
+    if(mobile) await composerInput.tap(rightEdge); else await composerInput.click(rightEdge);
     await modeMenu.waitFor({state:'hidden'});
+    assert.deepEqual(await composerGeometry(modeTrigger),emptyGeometry);
     assert.equal(await composerInput.evaluate(n=>n===document.activeElement),true);
 
     // Read-only retry is reachable on the latest failed answer only; stop isn't failure.

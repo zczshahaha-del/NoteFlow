@@ -1401,7 +1401,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
             className="ai-chat-input resize-none border-0 bg-transparent text-[15px] leading-7 text-jelly-text outline-none placeholder:text-[#a4aab2]"
           />
           <div className="nf-chat-composer-toolbar grid grid-cols-[auto_minmax(0,1fr)_auto] items-center justify-items-center gap-x-2">
-            <div ref={modeMenuRef} className="contents">
+            <div ref={modeMenuRef} className="relative flex">
               <button
                 type="button"
                 ref={modeTriggerRef}
@@ -1418,7 +1418,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                 <ChevronDown size={13} strokeWidth={1.7} />
               </button>
               {modeMenuOpen && (
-                <div className="nf-chat-mode-menu col-span-full row-start-1 w-44 justify-self-start p-1.5" role="listbox" tabIndex={-1} aria-label="对话模式">
+                <div className="nf-chat-mode-menu absolute bottom-full left-0 z-30 w-44 p-1.5" role="listbox" tabIndex={-1} aria-label="对话模式">
                   <button
                     type="button"
                     className="nf-chat-mode-option flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left"
