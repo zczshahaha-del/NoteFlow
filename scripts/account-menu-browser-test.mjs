@@ -44,7 +44,11 @@ window.fetch=async(input,init={})=>{
   return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
 };
 const root=createRoot(document.getElementById('anchor'));
-const props={compact:true,themeMode:'light',userEmail:'example@example.invalid',userEmailVerified:true,userName:'示例用户',onThemeModeChange(){},onSignOut(){window.signOutCount++;},trashCount:13};
+const props={compact:true,themeMode:'light',userEmail:'example@example.invalid',userEmailVerified:true,userName:'示例用户',onThemeModeChange(){},
+  async onChangeDisplayName(name){
+    if(name.includes('@'))throw new Error('请使用昵称');
+    window.accountTest.update({userName:name});
+  },onSignOut(){window.signOutCount++;},trashCount:13};
 window.signOutCount=0;window.accountTest={update(p){Object.assign(props,p);root.render(React.createElement(React.StrictMode,null,React.createElement(AccountMenu,props)));}};
 window.accountTest.update({});`;
 const bundle=await build({configFile:false,logLevel:'silent',plugins:[{name:'account-fixture',resolveId(id){if(id==='virtual:entry')return '\0entry';},load(id){if(id==='\0entry')return entry;}}],build:{write:false,minify:false,rolldownOptions:{input:'virtual:entry',output:{codeSplitting:false}}}});
@@ -118,6 +122,28 @@ try{
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['账号', '外观', '记忆', '导入与导出']);
   await checkSettingsFrame(settingsHome);
   assert.match(await settingsHome.innerText(), /example@example.invalid/);
+  const editName=settingsHome.getByRole('button',{name:'编辑显示名称',exact:true});
+  const nameInput=settingsHome.getByLabel('新的显示名称',{exact:true});
+  const saveName=settingsHome.getByRole('button',{name:'保存',exact:true});
+  await editName.click();
+  assert.equal(await nameInput.inputValue(),'示例用户');
+  assert(await saveName.isDisabled());
+  await nameInput.fill('不保存');
+  await settingsHome.getByRole('button',{name:'取消编辑显示名称'}).click();
+  await editName.click();
+  assert.equal(await nameInput.inputValue(),'示例用户');
+  await nameInput.fill('   ');
+  assert(await saveName.isDisabled());
+  await nameInput.fill('bad@example.com');
+  await saveName.click();
+  await settingsHome.getByRole('alert').filter({hasText:'请使用昵称'}).waitFor();
+  await nameInput.fill('  新名字  ');
+  await nameInput.press('Enter');
+  await settingsHome.getByText('新名字',{exact:true}).waitFor();
+  assert.equal(await page.locator('.nf-account-trigger').getAttribute('aria-label'),'新名字的账号菜单');
+  assert.equal(await page.locator('.nf-account-trigger .nf-avatar').textContent(),'新');
+  assert.equal(await settingsHome.locator('.nf-email-settings').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await settingsHome.screenshot({path:join(output,'account-'+width+'.png')});
   const changeEmail = settingsHome.getByRole('button',{name:'更换邮箱',exact:true});
   const newEmail = settingsHome.getByRole('textbox',{name:'新邮箱',exact:true});
   const sendCode = settingsHome.getByRole('button',{name:'发送验证码',exact:true});

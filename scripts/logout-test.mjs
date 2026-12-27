@@ -30,6 +30,23 @@ try {
   assert.equal(auth.pendingLogout(), null);
   globalThis.fetch=async () => Response.json(session);
   assert.equal((await auth.loadCurrentSession()).sessionId, session.sessionId);
+  const cacheKey = "noteflow:cached-auth-session";
+  const expiry = JSON.parse(localStorage.getItem(cacheKey)).expiresAt;
+  globalThis.fetch=async (url,options) => {
+    assert.equal(url,"/api/auth/me");
+    assert.equal(options.method,"PATCH");
+    assert.deepEqual(JSON.parse(options.body),{displayName:"新名称",sessionId:"s-1"});
+    return Response.json({id:"test",displayName:"新名称"});
+  };
+  await auth.changeDisplayName("新名称","s-1");
+  const cached = JSON.parse(localStorage.getItem(cacheKey));
+  assert.equal(cached.session.user.displayName,"新名称");
+  assert.equal(cached.expiresAt,expiry);
+  cached.session.sessionId="s-2";
+  cached.session.user.displayName="新会话";
+  localStorage.setItem(cacheKey,JSON.stringify(cached));
+  await auth.changeDisplayName("新名称","s-1");
+  assert.deepEqual(JSON.parse(localStorage.getItem(cacheKey)),cached,"A late rename cannot overwrite a new session");
   const persistence = await vite.ssrLoadModule("/src/store/persistence.ts");
   localStorage.setItem("noteflow:test:file-contents","{}");
   localStorage.setItem("noteflow:other:file-contents","other");

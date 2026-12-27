@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
@@ -51,6 +51,17 @@ class AuthResponse(BaseModel):
     sessionExpiresAt: str
     sessionId: str
     noticeSent: Optional[bool] = None
+
+
+class DisplayNamePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    displayName: str = Field(min_length=1, max_length=60)
+    sessionId: str = Field(min_length=1, max_length=64)
+
+
+class DisplayNameOut(BaseModel):
+    id: str
+    displayName: str
 
 
 class SessionOut(BaseModel):
@@ -653,6 +664,31 @@ async def me(user: CurrentUser = Depends(get_current_user)):
         },
         "sessionId": user.session_id,
     }
+
+
+@router.patch("/me", response_model=DisplayNameOut)
+async def update_display_name(payload: DisplayNamePayload, user: CurrentUser = Depends(get_current_user)):
+    # The cookie can switch accounts in another tab while the form is open.
+    if payload.sessionId != user.session_id:
+        raise HTTPException(status_code=409, detail="登录会话已切换，请刷新页面后重试。")
+    name = payload.displayName
+    if "@" in name or not name.isprintable():
+        raise HTTPException(status_code=400, detail="显示名称不能包含邮箱地址或不可见字符。")
+
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(select(User).where(User.id == user.id).with_for_update())
+        record = result.scalar_one_or_none()
+        if record is None:
+            raise HTTPException(status_code=401, detail="请重新登录。")
+        active = await session.get(UserSession, payload.sessionId, with_for_update=True)
+        if not active or active.user_id != user.id or active.revoked_at or active.expires_at <= datetime.utcnow():
+            raise HTTPException(status_code=401, detail="登录已失效，请重新登录。")
+        if name.isascii() and name.isdigit() and name == record.email.split("@", 1)[0]:
+            raise HTTPException(status_code=400, detail="请使用与登录邮箱不同的显示名称。")
+        record.display_name = name
+        await session.commit()
+
+    return DisplayNameOut(id=user.id, displayName=name)
 
 
 @router.get("/sessions", response_model=list[SessionOut])

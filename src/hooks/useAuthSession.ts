@@ -6,6 +6,7 @@ import {
   loginWithEmailCode,
   logout, logoutKey, pendingLogout, retryLogout,
   register,
+  changeDisplayName,
   type AuthSession,
 } from "../services/auth";
 import { lockLocalWorkspace } from "../store";
@@ -36,6 +37,15 @@ export function useAuthSession() {
     void queryClient.cancelQueries({ queryKey: authSessionQueryKey });
     queryClient.setQueryData(authSessionQueryKey, nextSession);
   }, [queryClient]);
+
+  const sessionId = sessionQuery.data?.sessionId;
+  const updateDisplayName = useCallback(async (name: string) => {
+    if (!sessionId) throw new Error("请刷新页面后重新登录。");
+    const { id, displayName } = await changeDisplayName(name, sessionId);
+    const current = queryClient.getQueryData<AuthSession | null>(authSessionQueryKey);
+    if (current?.user.id !== id || current.sessionId !== sessionId) return;
+    updateSession({ ...current, user: { ...current.user, displayName } });
+  }, [queryClient, sessionId, updateSession]);
 
   const signIn = useCallback(async (email: string, password: string) => {
     updateSession(await login({ email, password }));
@@ -98,5 +108,6 @@ export function useAuthSession() {
     signUp,
     signOut,
     updateSession,
+    updateDisplayName,
   };
 }
