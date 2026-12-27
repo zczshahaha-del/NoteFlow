@@ -102,7 +102,7 @@ export default function App() {
       : "";
   const draftWorkspaceKey =
     draftSeed.trim() || checkpointDraftSeed || activeDraftContext?.topic || "draft-workspace";
-  const { loading: authLoading, session, signIn, signInWithEmailCode, signUp, signOut, updateSession, logoutNotice, retryLogout } = useAuthSession();
+  const { loading: authLoading, session, signIn, signInWithEmailCode, signUp, signOut, updateSession, updateDisplayName, logoutNotice, retryLogout } = useAuthSession();
   const layout = resolveWorkspaceLayout({ viewportWidth, libraryWidth: libraryWidth ?? 260,
     aiWidth: aiPanelWidth, libraryRequested: filePanelPinned && !focusedWorkspace,
     aiRequested: aiOpen && !focusedWorkspace, priority: panelPriority });
@@ -276,6 +276,7 @@ export default function App() {
                   userEmailVerified={session.user.emailVerified}
                   userName={session.user.displayName}
                   onEmailChanged={updateSession}
+                  onChangeDisplayName={updateDisplayName}
                   onSignOut={signOut}
                   searchShortcutEnabled
                 />
@@ -308,6 +309,7 @@ export default function App() {
                   userEmailVerified={session.user.emailVerified}
                   userName={session.user.displayName}
                   onEmailChanged={updateSession}
+                  onChangeDisplayName={updateDisplayName}
                   onSignOut={signOut}
                   searchShortcutEnabled={libraryDrawerOpen}
                 />

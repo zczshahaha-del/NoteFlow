@@ -22,6 +22,7 @@
   }
 }
 .nf-settings-system.account-menu-root[data-compact] .nf-account-popover {
+  outline: none;
   padding: 6px;
   border: 1px solid var(--nf-line);
   border-radius: var(--nf-radius-compact-surface, 12px);
@@ -68,6 +69,14 @@
   .nf-settings-system.account-menu-root[data-compact] .nf-account-popover .nf-menu-item {
     min-height: 44px;
   }
+}
+@media (forced-colors: none) {
+  .account-menu-root .nf-account-popover .nf-menu-item:focus-visible {
+    outline: none !important;
+    background: var(--nf-ui-accent);
+    color: var(--nf-ui-accent-ink);
+  }
+  .account-menu-root .nf-account-popover .nf-menu-item:focus-visible svg { color: inherit; }
 }
 @media (forced-colors: active) {
   .nf-settings-system.account-menu-root[data-compact] .nf-account-popover {

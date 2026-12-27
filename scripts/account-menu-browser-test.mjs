@@ -44,7 +44,11 @@ window.fetch=async(input,init={})=>{
   return new Response(JSON.stringify(data),{headers:{'Content-Type':'application/json'}});
 };
 const root=createRoot(document.getElementById('anchor'));
-const props={compact:true,themeMode:'light',userEmail:'example@example.invalid',userEmailVerified:true,userName:'示例用户',onThemeModeChange(){},onSignOut(){window.signOutCount++;},trashCount:13};
+const props={compact:true,themeMode:'light',userEmail:'example@example.invalid',userEmailVerified:true,userName:'示例用户',onThemeModeChange(){},
+  async onChangeDisplayName(name){
+    if(name.includes('@'))throw new Error('请使用昵称');
+    window.accountTest.update({userName:name});
+  },onSignOut(){window.signOutCount++;},trashCount:13};
 window.signOutCount=0;window.accountTest={update(p){Object.assign(props,p);root.render(React.createElement(React.StrictMode,null,React.createElement(AccountMenu,props)));}};
 window.accountTest.update({});`;
 const bundle=await build({configFile:false,logLevel:'silent',plugins:[{name:'account-fixture',resolveId(id){if(id==='virtual:entry')return '\0entry';},load(id){if(id==='\0entry')return entry;}}],build:{write:false,minify:false,rolldownOptions:{input:'virtual:entry',output:{codeSplitting:false}}}});
@@ -79,13 +83,36 @@ try{
   const context=await browser.newContext({viewport:{width,height:720},hasTouch:width===320}),requests=[],errors=[];
   await context.route('**/*',r=>{requests.push(r.request().url());return r.abort();});
   const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));
-  await page.setContent('<html><head><style>'+css+' body{background:#fdfdfc}#anchor{position:absolute;left:12px;bottom:16px;width:236px}</style></head><body><div id="anchor"></div><script type="module">'+script+'</script></body></html>');
+  await page.setContent('<html><head><style>'+css+' body{background:#fdfdfc}#anchor{position:absolute;left:12px;bottom:16px;width:236px}</style></head><body><div class="directory-tree"><div id="anchor"></div></div><script type="module">'+script+'</script></body></html>');
   await page.locator('.nf-account-trigger').waitFor();const triggerBefore=await page.locator('.nf-account-trigger').boundingBox();
   await framelessLauncherCheck(page,width);
   await open(page);
   assert.equal(await page.locator('.nf-account-trigger').evaluate(n=>getComputedStyle(n).backgroundColor),'rgba(0, 0, 0, 0)');
   assert.notEqual(await page.locator('.nf-account-trigger .nf-avatar').evaluate(n=>getComputedStyle(n).boxShadow),'none','Open menu keeps only circular feedback');
   const panel=page.locator('.nf-account-popover');
+  const settingsButton=panel.getByRole('button',{name:'设置',exact:true});
+  const focusPaint=button=>button.evaluate(el=>{
+    const css=getComputedStyle(el);
+    return {outline:css.outlineStyle,shadow:css.boxShadow};
+  });
+  // Modifier keys may switch Chromium to :focus-visible after a mouse click.
+  await page.keyboard.down('Shift');
+  assert.deepEqual(await focusPaint(settingsButton),{outline:'none',shadow:'none'},'No screenshot artifacts on the first menu item');
+  assert.equal(await panel.evaluate(el=>document.activeElement===el),true,'Pointer opens on the panel without preselecting an action');
+  await page.keyboard.up('Shift');
+  await page.keyboard.press('Tab');
+  assert.equal(await settingsButton.evaluate(el=>el===document.activeElement),true);
+  await settled(page);
+  assert.notEqual(await settingsButton.evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.deepEqual(await focusPaint(settingsButton),{outline:'none',shadow:'none'});
+  await page.keyboard.press('Tab');
+  assert.equal(await panel.locator('.nf-account-signout').evaluate(el=>el===document.activeElement),true);
+  await page.keyboard.press('Escape');
+  await page.locator('.nf-account-trigger').press('Enter');
+  await settled(page);
+  assert.equal(await settingsButton.evaluate(el=>el===document.activeElement),true,'Keyboard opens directly on Settings');
+  await page.keyboard.press('Escape');
+  await open(page);
   assert.equal(await panel.locator('.nf-account-separator').count(),2);
   const geometry=await panel.evaluate(n=>({box:n.getBoundingClientRect().toJSON(),radius:getComputedStyle(n).borderRadius,avatar:n.querySelector('.nf-avatar').getBoundingClientRect().width,footer:document.querySelector('.nf-account-trigger .nf-avatar').getBoundingClientRect().width,rows:[...n.querySelectorAll('.nf-menu-item')].map(b=>b.getBoundingClientRect().height)}));
   assert.equal(geometry.box.width,224);assert.equal(geometry.radius,'12px');assert.equal(geometry.avatar,28);assert.equal(geometry.footer,34);
@@ -118,6 +145,28 @@ try{
   assert.deepEqual(await nav.getByRole('button').allTextContents(), ['账号', '外观', '记忆', '导入与导出']);
   await checkSettingsFrame(settingsHome);
   assert.match(await settingsHome.innerText(), /example@example.invalid/);
+  const editName=settingsHome.getByRole('button',{name:'编辑显示名称',exact:true});
+  const nameInput=settingsHome.getByLabel('新的显示名称',{exact:true});
+  const saveName=settingsHome.getByRole('button',{name:'保存',exact:true});
+  await editName.click();
+  assert.equal(await nameInput.inputValue(),'示例用户');
+  assert(await saveName.isDisabled());
+  await nameInput.fill('不保存');
+  await settingsHome.getByRole('button',{name:'取消编辑显示名称'}).click();
+  await editName.click();
+  assert.equal(await nameInput.inputValue(),'示例用户');
+  await nameInput.fill('   ');
+  assert(await saveName.isDisabled());
+  await nameInput.fill('bad@example.com');
+  await saveName.click();
+  await settingsHome.getByRole('alert').filter({hasText:'请使用昵称'}).waitFor();
+  await nameInput.fill('  新名字  ');
+  await nameInput.press('Enter');
+  await settingsHome.getByText('新名字',{exact:true}).waitFor();
+  assert.equal(await page.locator('.nf-account-trigger').getAttribute('aria-label'),'新名字的账号菜单');
+  assert.equal(await page.locator('.nf-account-trigger .nf-avatar').textContent(),'新');
+  assert.equal(await settingsHome.locator('.nf-email-settings').evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  await settingsHome.screenshot({path:join(output,'account-'+width+'.png')});
   const changeEmail = settingsHome.getByRole('button',{name:'更换邮箱',exact:true});
   const newEmail = settingsHome.getByRole('textbox',{name:'新邮箱',exact:true});
   const sendCode = settingsHome.getByRole('button',{name:'发送验证码',exact:true});
@@ -243,6 +292,8 @@ try{
   assert(await panel.evaluate(n=>n.getBoundingClientRect().top)>=0);assert.equal(await panel.evaluate(n=>getComputedStyle(n).overflowY),'auto');
   await page.emulateMedia({forcedColors:'active'});
   assert.equal(await panel.evaluate(n=>getComputedStyle(n).outlineStyle),'solid');
+  await page.keyboard.press('Tab');
+  assert.equal((await focusPaint(settingsButton)).outline,'solid','High contrast uses a visible keyboard outline');
   await panel.getByRole('button',{name:'设置',exact:true}).click();await settingsHome.waitFor();
   assert(await settingsHome.evaluate(n=>n.getBoundingClientRect().height<=240));
   await nav.getByRole('button',{name:'导入与导出',exact:true}).click();
