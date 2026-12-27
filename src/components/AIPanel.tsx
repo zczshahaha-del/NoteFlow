@@ -454,6 +454,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   }, [input]);
   const modeMenuRef = useRef<HTMLDivElement>(null);
   const modeTriggerRef = useRef<HTMLButtonElement>(null);
+  const focusSelectedMode = useRef(false);
   const historyMenuRef = useRef<HTMLDivElement>(null);
   const historyTriggerRef = useRef<HTMLButtonElement>(null);
   const historyComposingRef = useRef(false);
@@ -521,7 +522,11 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
   }, [modeMenuOpen]);
 
   useLayoutEffect(() => {
-    if (modeMenuOpen) modeMenuRef.current?.querySelector<HTMLElement>('[role="option"][aria-selected="true"]')?.focus({ preventScroll: true });
+    if (!modeMenuOpen) return;
+    const menu = modeMenuRef.current?.querySelector<HTMLElement>('[role="listbox"]');
+    // Pointer activation must not give the selected option a keyboard ring on Shift.
+    const target = focusSelectedMode.current ? menu?.querySelector<HTMLElement>('[aria-selected="true"]') : menu;
+    target?.focus({ preventScroll: true });
   }, [modeMenuOpen]);
 
   const closeModeMenu = () => {
@@ -1400,7 +1405,10 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                 type="button"
                 ref={modeTriggerRef}
                 className="nf-chat-mode inline-flex items-center gap-2 rounded-lg px-2.5 py-2"
-                onClick={() => setModeMenuOpen((value) => !value)}
+                onClick={(event) => {
+                  focusSelectedMode.current = event.detail === 0;
+                  setModeMenuOpen((value) => !value);
+                }}
                 aria-haspopup="listbox"
                 aria-expanded={modeMenuOpen}
               >
@@ -1409,7 +1417,7 @@ export default function AIPanel({ onCollapse }: { onCollapse?: () => void }) {
                 <ChevronDown size={13} strokeWidth={1.7} />
               </button>
               {modeMenuOpen && (
-                <div className="nf-chat-mode-menu absolute z-30 w-44 p-1.5" role="listbox" aria-label="对话模式">
+                <div className="nf-chat-mode-menu absolute z-30 w-44 p-1.5" role="listbox" tabIndex={-1} aria-label="对话模式">
                   <button
                     type="button"
                     className="nf-chat-mode-option flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left"

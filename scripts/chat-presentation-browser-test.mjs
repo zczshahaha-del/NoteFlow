@@ -68,12 +68,47 @@ try{
     const modeTrigger=page.getByRole('button',{name:'对话',exact:true});
     const modeMenu=page.getByRole('listbox',{name:'对话模式',exact:true});
     const longDraft=await composerInput.inputValue();
-    await modeTrigger.click();
+    const chatOption=modeMenu.getByRole('option',{name:'对话',exact:true});
+    const searchOption=modeMenu.getByRole('option',{name:'全库搜索',exact:true});
+    const openWithPointer=async trigger=>{
+      if(mobile) await trigger.tap(); else await trigger.click();
+      await modeMenu.waitFor();
+      // Shift alone can turn a programmatically focused option into :focus-visible.
+      await page.keyboard.down('Shift');
+      const paint=await modeMenu.evaluate(menu=>[menu,...menu.querySelectorAll('[role="option"]')].map(n=>{
+        const s=getComputedStyle(n);
+        return {outline:s.outlineStyle,shadow:s.boxShadow,focused:n===document.activeElement};
+      }));
+      await page.keyboard.up('Shift');
+      for(const item of paint) assert.equal(item.outline,'none',JSON.stringify(paint));
+      assert.equal(paint[0].focused,true);
+      for(const item of paint.slice(1)) assert.equal(item.shadow,'none');
+    };
+    await openWithPointer(modeTrigger);
     const modeBox=await modeMenu.boundingBox();
     assert(modeBox.y+modeBox.height<=(await composerInput.boundingBox()).y,'The mode menu stays above the expanded input');
     await page.keyboard.press('Escape');
     await modeMenu.waitFor({state:'hidden'});
     assert.equal(await modeTrigger.evaluate(n=>n===document.activeElement),true);
+    assert.equal(await composerInput.inputValue(),longDraft);
+    await page.keyboard.press('Enter');
+    assert.equal(await chatOption.evaluate(n=>n===document.activeElement),true);
+    await page.keyboard.press('Tab');
+    await searchOption.evaluate(async n=>Promise.all(n.getAnimations().map(a=>a.finished)));
+    assert.equal(await searchOption.evaluate(n=>n===document.activeElement && n.matches(':focus-visible')),true);
+    assert.notEqual(await searchOption.evaluate(n=>getComputedStyle(n).backgroundColor),
+      await chatOption.evaluate(n=>getComputedStyle(n).backgroundColor),'Keyboard focus is distinct from selection');
+    await page.keyboard.press('Enter');
+    const searchTrigger=page.getByRole('button',{name:'全库搜索',exact:true});
+    await openWithPointer(searchTrigger);
+    assert.equal(await searchOption.getAttribute('aria-selected'),'true');
+    await page.keyboard.press('Escape');
+    await page.emulateMedia({forcedColors:'active'});
+    await page.keyboard.press('Space');
+    assert.equal(await searchOption.evaluate(n=>n===document.activeElement && getComputedStyle(n).outlineStyle==='solid'),true);
+    await page.emulateMedia({forcedColors:'none'});
+    await chatOption.click();
+    await modeTrigger.waitFor();
     assert.equal(await composerInput.inputValue(),longDraft);
     await composerInput.fill('');assert.equal((await composerInput.boundingBox()).height,compactInput.height);
 
