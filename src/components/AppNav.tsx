@@ -158,7 +158,6 @@ export default function AccountMenu({
   const [dataBusy, setDataBusy] = useState(false);
   const dataOwner = useRef<symbol | null>(null);
   const [archive, setArchive] = useState<Archive | null>(null);
-  const [onlyCurrent, setOnlyCurrent] = useState(false);
   const pendingImport = useRef<{backup: ImportSource; requestId:string} | null>(null);
   useLayoutEffect(() => {
     // Logging out unmounts this menu. A delayed response must never start
@@ -166,7 +165,6 @@ export default function AccountMenu({
     dataOwner.current = Symbol();
     pendingImport.current = null;
     setArchive(null);
-    setOnlyCurrent(false);
     setDataBusy(false);
     setImportStatus("");
     setExportStatus("");
@@ -189,7 +187,7 @@ export default function AccountMenu({
   const avatarText = Array.from(accountPrimary)[0].toLocaleUpperCase();
   const avatar = accountPrimary !== "我的账号" && /\p{L}/u.test(avatarText) ? avatarText : <UserRound size={17} strokeWidth={1.6} aria-hidden="true" />;
   const settingsScrollRef = useRef<HTMLDivElement>(null);
-  const { reloadWorkspace, deletedNotes, restoreDeletedNote, selectedFileId } = useWorkspaceSlice();
+  const { reloadWorkspace, deletedNotes, restoreDeletedNote } = useWorkspaceSlice();
   const [trashCursor, setTrashCursor] = useState<string>();
   const [trashError, setTrashError] = useState("");
   const [loadingTrash, setLoadingTrash] = useState(false);
@@ -275,8 +273,7 @@ export default function AccountMenu({
       if(dataOwner.current!==owner)return;
       setArchive(null);
       if (format === "zip") {
-        if (onlyCurrent && !selectedFileId) throw new Error("请先选择一篇笔记");
-        const backup = await exportMarkdown(onlyCurrent ? selectedFileId! : undefined);
+        const backup = await exportMarkdown();
         if (dataOwner.current !== owner) return;
         const {treeData,fileContents}=backupAsTree(backup);
         downloadBlob(createKnowledgeZipBlob(treeData,fileContents),makeKnowledgeBackupName());
@@ -548,10 +545,8 @@ export default function AccountMenu({
                   {importStatus && <p className="nf-notice" role="status">{importStatus}</p>}
                   {pendingImport.current && !dataBusy && <div className="flex gap-2"><button type="button" className="nf-button" onClick={() => void retryImport()}>重试导入</button><button type="button" className="nf-button" onClick={() => {pendingImport.current=null;setImportStatus("已停止重试，请刷新确认服务端结果");}}>停止重试</button></div>}
                   <div className="nf-settings-line">
-                    <div><h3>导出 Markdown 文件</h3><p id={accountPanelId + "-export-markdown"}>导出笔记正文，不含历史与附件。</p>
-                      {selectedFileId && <label className="text-xs"><input type="checkbox" checked={onlyCurrent}
-                        onChange={e => setOnlyCurrent(e.target.checked)} /> 仅当前笔记</label>}</div>
-                    <button type="button" className="nf-button nf-settings-action" aria-label="导出 Markdown 文件" aria-describedby={accountPanelId + "-export-markdown"} disabled={dataBusy} onClick={() => void handleExport("zip")}>导出</button>
+                    <div><h3>导出全部笔记</h3><p id={accountPanelId + "-export-markdown"}>将全部笔记导出为 Markdown 压缩包，不含历史版本与附件。</p></div>
+                    <button type="button" className="nf-button nf-settings-action" aria-label="导出全部笔记" aria-describedby={accountPanelId + "-export-markdown"} disabled={dataBusy} onClick={() => void handleExport("zip")}>导出</button>
                   </div>
                   <div className="nf-settings-line">
                     <div><h3>导出知识库备份</h3><p id={accountPanelId + "-export-backup"}>用于恢复目录、笔记、历史版本和附件。不含聊天与长期记忆。</p></div>

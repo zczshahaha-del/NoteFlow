@@ -151,7 +151,7 @@ export interface AppState {
   newChatSession: () => Promise<void>;
   switchChatSession: (sessionId: string) => Promise<void>;
   renameChatSession: (sessionId: string, title: string) => Promise<void>;
-  deleteChatSession: (sessionId: string, confirmation?: string) => Promise<void>;
+  deleteChatSession: (sessionId: string, confirmation: string) => Promise<void>;
   sendMessage: (text: string, pageState?: Partial<ChatPageState>, options?: { mode?: ChatMode; retryMessageId?: string; memoryEnabled?: boolean }) => void;
   retryChatReply: (messageId: string) => void;
   stopGeneration: () => void;
