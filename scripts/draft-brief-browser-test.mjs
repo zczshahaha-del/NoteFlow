@@ -30,7 +30,7 @@ if(url==='/api/note-drafts/draft-brief'&&method==='GET'){
  return result({draft:structuredClone(f.draft)});
 }
 if(url==='/api/agent/chat'){
- const events=[{type:'agent_session',sessionId:'session-brief',runId:'run-revise',intent:'note_draft_continue',memoryEnabled:f.outlineTurn ? false : body.memoryEnabled},
+ const events=[{type:'agent_session',sessionId:'session-brief',runId:'run-revise',intent:'note_draft_continue',memoryEnabled:f.outlineTurn || f.memoryDisabled ? false : body.memoryEnabled},
  {type:'tool_action',toolName:'note_draft_tool',action:f.outlineTurn ? 'regenerate_outline' : 'revise_body',payload:{draftId:f.draft.id,checkpointId:f.checkpoint.id,checkpoint:f.checkpoint,seed:f.checkpoint.payload.seed,expectedUpdatedAt:f.draft.updatedAt,feedback:body.question}}];
  return new Response(events.map(event=>'data: '+JSON.stringify(event)+'\\n\\n').join('')+'data: [DONE]\\n\\n',{headers:{'Content-Type':'text/event-stream'}});
 }
@@ -196,6 +196,7 @@ try {
       await shell.waitFor({state:'detached'});
       const beforeFollowUp=await page.evaluate(()=>{
         window.briefTest.outlineTurn=false;
+        window.briefTest.memoryDisabled=true;
         const f=window.briefTest;
         f.root.unmount();
         f.draft={...f.draft,status:'assembled',assembledContent:'## 教学目标\n\n修改前的完整正文。',updatedAt:'2026-11-19T02:00:00'};
@@ -204,7 +205,7 @@ try {
         return f.calls.length;
       });
       await page.getByRole('button',{name:'移除当前笔记引用'}).click();
-      await page.getByRole('button',{name:'本次停用记忆',exact:true}).click();
+      assert.equal(await page.getByRole('button',{name:/本次(?:已)?[停启]用记忆/}).count(),0);
       await page.getByRole('textbox',{name:'消息输入框'}).fill('把刚才那篇再缩短一点');
       await page.getByRole('button',{name:'发送',exact:true}).click();
       try { await page.waitForFunction(()=>window.briefTest.draft.updatedAt==='2026-11-19T02:00:01'); }
@@ -220,8 +221,9 @@ try {
       assert.match(revised.draft.assembledContent,/合成课堂讨论/);
       assert.deepEqual(revised.requests,[{markdown:'## 教学目标\n\n修改前的完整正文。',instruction:'把刚才那篇再缩短一点'}]);
       const chat=revised.calls.find(call=>call.url==='/api/agent/chat');
-      assert.equal(chat.body.memoryEnabled, false);
-      assert.equal(await page.evaluate(()=>window.briefTest.requests.at(-1).memoryEnabled), false, 'Revise must inherit turn opt-out');
+      assert.equal(chat.body.memoryEnabled, true);
+      assert.equal(await page.evaluate(()=>window.briefTest.requests.at(-1).memoryEnabled), false, 'Revise must inherit the server memory restriction');
+      await page.evaluate(()=>window.briefTest.memoryDisabled=false);
       assert.equal(chat.body.pageState.contextScope,'none');
       assert.equal(chat.body.pageState.currentNoteId,null);
       assert.equal(chat.body.documentContent,'');

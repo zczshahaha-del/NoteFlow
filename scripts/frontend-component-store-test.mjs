@@ -352,9 +352,7 @@ try {
     Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value').set.call(composerInput, value);
     composerInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   });
-  const skipMemory = Array.from(conversationContainer.querySelectorAll('button')).find(button=>button.textContent==="本次停用记忆");
-  await act(async () => skipMemory.click());
-  assert.equal(skipMemory.getAttribute("aria-pressed"), "true");
+  assert.doesNotMatch(conversationContainer.textContent,/本次(?:已)?[停启]用记忆/);
   await changeComposerInput("继续解释");
   assert.equal(conversationContainer.querySelector('button[aria-label="发送"]').disabled, false);
   await act(async () => composerInput.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true })));
@@ -368,8 +366,7 @@ try {
   assert.equal(sentMessages[0][0], "继续解释");
   assert.equal(sentMessages[0][1].contextScope, "current_note");
   assert.equal(sentMessages[0][2].mode, "chat");
-  assert.equal(sentMessages[0][2].memoryEnabled, false);
-  assert.equal(skipMemory.getAttribute("aria-pressed"), "false");
+  assert.equal(sentMessages[0][2].memoryEnabled, true);
   assert.equal(composerInput.value, "");
   const modeTrigger = conversationContainer.querySelector('.nf-chat-mode');
   await act(async () => modeTrigger.click());
@@ -380,6 +377,7 @@ try {
   await act(async () => conversationContainer.querySelector('button[aria-label="发送"]').click());
   assert.equal(sentMessages[1][1].contextScope, "knowledge_base");
   assert.equal(sentMessages[1][2].mode, "ask_notes");
+  assert.equal(sentMessages[1][2].memoryEnabled, false);
   const removeNoteReference = conversationContainer.querySelector('button[aria-label="移除当前笔记引用"]');
   assert.ok(removeNoteReference);
   await act(async () => removeNoteReference.click());
@@ -674,7 +672,8 @@ try {
   assert.equal(historyCalls.length, 1, "deletion still requires confirmation");
   const historyDeleteDialog = conversationContainer.querySelector('[role="dialog"][aria-label="删除对话"]');
   assert.ok(historyDeleteDialog);
-  assert.match(historyDeleteDialog.textContent,/学习任务会继续/);
+  assert.doesNotMatch(historyMenu.textContent + historyDeleteDialog.textContent,/归档/);
+  assert.match(historyDeleteDialog.textContent,/已保存的笔记/);
   const deleteButton = text => Array.from(historyDeleteDialog.querySelectorAll('button')).find(b=>b.textContent===text);
   globalThis.fetch = window.fetch = async url => {
     assert.match(String(url), /history-other\/deletion-preview$/);
