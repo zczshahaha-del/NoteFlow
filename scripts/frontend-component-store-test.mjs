@@ -1243,7 +1243,9 @@ try {
   assert.ok(apiCalls.filter(call => call.path.startsWith("/api/memory-console")).every(call => call.path.startsWith("/api/memory-console/impact/")));
   await clickAccount(settingAction("关闭摘要"));
   await clickAccount(settingAction("导入与导出"));
-  assert.ok(settingAction("导出 Markdown 文件")); assert.ok(settingAction("导出知识库备份"));
+  assert.equal(useAppStore.getState().selectedFileId, note.id);
+  assert.doesNotMatch(activeSettings().textContent, /仅当前笔记/);
+  assert.ok(settingAction("导出全部笔记")); assert.ok(settingAction("导出知识库备份"));
   const downloads = [];
   const originalCreateUrl = URL.createObjectURL, originalRevokeUrl = URL.revokeObjectURL;
   const originalLinkClick = dom.window.HTMLAnchorElement.prototype.click;
@@ -1255,8 +1257,9 @@ try {
   assert.equal(downloads.length,0,'Offline unsynced edits must not produce an incomplete server backup');
   assert.match(activeSettings().textContent,/正文未同步/);
   await act(async()=>useAppStore.setState({noteSaveStates:{}}));
-  await clickAccount(settingAction("导出 Markdown 文件"));
+  await clickAccount(settingAction("导出全部笔记"));
   assert.equal(apiCalls.at(-1).path, "/api/knowledge-backup/markdown");
+  assert.equal(apiCalls.at(-1).search, "", "An open note must not narrow the settings export");
   await clickAccount(settingAction("导出知识库备份"));
   assert.match(downloads[0].name, /\.zip$/); assert.ok(downloads[0].size > 0);
   assert.match(downloads[1].name, /\.json$/); assert.ok(downloads[1].size > 0);

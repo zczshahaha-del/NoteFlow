@@ -14,7 +14,7 @@ assert(css,'Build CSS first');
 const entry=`import React from 'react';import{createRoot}from'react-dom/client';
 import AccountMenu from ${JSON.stringify(path('components/AppNav.tsx'))};
 import{useAppStore}from ${JSON.stringify(path('store/index.tsx'))};
-useAppStore.setState({treeData:[],fileContents:{},deletedNotes:[],serverSyncReady:false,hydratedUserId:null});
+useAppStore.setState({selectedFileId:'open-note',treeData:[{id:'open-note',type:'file',name:'示例.md'}],fileContents:{},deletedNotes:[],serverSyncReady:false,hydratedUserId:null});
 let memoryEnabled=true;
 window.fetch=async(input,init={})=>{
   const url=String(input);
@@ -245,7 +245,8 @@ try{
   await nav.getByRole('button',{name:'导入与导出',exact:true}).click();await settled(page);
   await checkSettingsFrame(settingsHome);
   assert.equal(await settingsHome.getByRole('button',{name:'导出知识库备份',exact:true}).count(),1);
-  assert.equal(await settingsHome.getByRole('button',{name:'导出 Markdown 文件',exact:true}).count(),1);
+  assert.doesNotMatch(await settingsHome.textContent(),/仅当前笔记/);
+  assert.equal(await settingsHome.getByRole('button',{name:'导出全部笔记',exact:true}).count(),1);
   assert.match(await settingsHome.textContent(),/不含聊天与长期记忆/);
   assert.equal(await settingsHome.locator('input[type=file]').evaluate(n=>n.multiple),true);
   assert.match(await settingsHome.locator('input[type=file]').getAttribute('accept'), /\.nfbpart/);

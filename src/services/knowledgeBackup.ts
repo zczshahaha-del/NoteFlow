@@ -6,8 +6,8 @@ export type Archive = { header: string; parts: Blob[] };
 export type ImportSource = KnowledgeBackup | Archive;
 const endpoint = "/api/knowledge-backup";
 
-export async function exportMarkdown(noteId?: string) {
-  const response = await apiFetch(endpoint + "/markdown" + (noteId ? "?noteId=" + encodeURIComponent(noteId) : ""));
+export async function exportMarkdown() {
+  const response = await apiFetch(endpoint + "/markdown");
   if (!response.ok) throw new Error(await readApiError(response));
   return readApiJson<Pick<KnowledgeBackup, "categories" | "notes">>(response);
 }
